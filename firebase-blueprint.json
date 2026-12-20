@@ -1,0 +1,279 @@
+{
+  "entities": {
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Shop profile details displayed on receipts, statements, and navigation.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 200 },
+        "receiptFooter": { "type": "string", "maxLength": 200 },
+        "updatedAtMs": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["storeId", "shopName", "phone", "address", "receiptFooter", "updatedAtMs", "updatedBy"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Approved staff member record keyed by normalized email key.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "cashier"] },
+        "active": { "type": "boolean" },
+        "addedAtMs": { "type": "number" },
+        "addedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "email", "displayName", "role", "active", "addedAtMs", "addedBy"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Product category with archive support.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "nameMm": { "type": "string", "maxLength": 80 },
+        "sortOrder": { "type": "number" },
+        "archived": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "nameMm", "sortOrder", "archived", "createdAtMs", "updatedAtMs"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Store inventory item with fixed-point thousandths stock.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "sku": { "type": "string", "maxLength": 48 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "nameMm": { "type": "string", "maxLength": 140 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "unit": { "type": "string", "maxLength": 24 },
+        "allowFractional": { "type": "boolean" },
+        "priceKyat": { "type": "number" },
+        "stockMilli": { "type": "number" },
+        "lowStockMilli": { "type": "number" },
+        "archived": { "type": "boolean" },
+        "searchText": { "type": "string", "maxLength": 400 },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "sku", "barcode", "nameMm", "categoryId", "unit", "allowFractional", "priceKyat", "stockMilli", "lowStockMilli", "archived", "searchText", "createdAtMs", "updatedAtMs"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Credit customer record with unique generated code and cached transactional balance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "code": { "type": "string", "maxLength": 24, "pattern": "^C[0-9]{3,}$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "archived": { "type": "boolean" },
+        "currentDebtKyat": { "type": "number" },
+        "openingBalanceEntered": { "type": "boolean" },
+        "lastPaymentAtMs": { "type": "number" },
+        "lastPaymentAmountKyat": { "type": "number" },
+        "searchText": { "type": "string", "maxLength": 500 },
+        "createdAtMs": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "code", "name", "phone", "address", "notes", "archived", "currentDebtKyat", "openingBalanceEntered", "searchText", "createdAtMs", "createdBy", "updatedAtMs"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Immutable sale invoice snapshot; owner may only mark reversed metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "idempotencyKey": { "type": "string", "maxLength": 120 },
+        "businessDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "effectiveAtMs": { "type": "number" },
+        "sequenceNumber": { "type": "number" },
+        "cashierUid": { "type": "string", "maxLength": 128 },
+        "cashierName": { "type": "string", "maxLength": 120 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerCode": { "type": "string", "maxLength": 24 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "paymentMode": { "type": "string", "enum": ["cash", "credit", "partial"] },
+        "paymentMethod": { "type": "string", "enum": ["cash", "kbzpay", "wavepay", "bank"] },
+        "lines": { "type": "array" },
+        "totalKyat": { "type": "number" },
+        "paidAtCheckoutKyat": { "type": "number" },
+        "cashTenderedKyat": { "type": "number" },
+        "changeKyat": { "type": "number" },
+        "debtAddedKyat": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
+        "reversed": { "type": "boolean" },
+        "reversalId": { "type": "string", "maxLength": 128 },
+        "reversedAtMs": { "type": "number" },
+        "reversedBy": { "type": "string", "maxLength": 160 },
+        "reversalReason": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["id", "invoiceNumber", "idempotencyKey", "businessDate", "effectiveAtMs", "sequenceNumber", "cashierUid", "cashierName", "paymentMode", "paymentMethod", "lines", "totalKyat", "paidAtCheckoutKyat", "cashTenderedKyat", "changeKyat", "debtAddedKyat", "note", "reversed"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Immutable debt repayment receipt; owner may only mark reversed metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "receiptNumber": { "type": "string", "maxLength": 40 },
+        "idempotencyKey": { "type": "string", "maxLength": 120 },
+        "businessDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "effectiveAtMs": { "type": "number" },
+        "sequenceNumber": { "type": "number" },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerCode": { "type": "string", "maxLength": 24 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "amountKyat": { "type": "number" },
+        "debtBeforeKyat": { "type": "number" },
+        "debtAfterKyat": { "type": "number" },
+        "method": { "type": "string", "enum": ["cash", "kbzpay", "wavepay", "bank"] },
+        "reference": { "type": "string", "maxLength": 100 },
+        "note": { "type": "string", "maxLength": 500 },
+        "staffUid": { "type": "string", "maxLength": 128 },
+        "staffName": { "type": "string", "maxLength": 120 },
+        "reversed": { "type": "boolean" },
+        "reversalId": { "type": "string", "maxLength": 128 },
+        "reversedAtMs": { "type": "number" },
+        "reversedBy": { "type": "string", "maxLength": 160 },
+        "reversalReason": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["id", "receiptNumber", "idempotencyKey", "businessDate", "effectiveAtMs", "sequenceNumber", "customerId", "customerCode", "customerName", "amountKyat", "debtBeforeKyat", "debtAfterKyat", "method", "reference", "note", "staffUid", "staffName", "reversed"]
+    },
+    "LedgerEvent": {
+      "title": "LedgerEvent",
+      "description": "Strictly append-only customer debt ledger event with one signed debtDeltaKyat.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerCode": { "type": "string", "maxLength": 24 },
+        "type": { "type": "string", "enum": ["opening_balance", "sale_credit", "repayment", "reversal_sale", "reversal_repayment", "reversal_opening"] },
+        "voucherNumber": { "type": "string", "maxLength": 40 },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "maxLength": 120 },
+        "businessDate": { "type": "string", "maxLength": 10 },
+        "effectiveAtMs": { "type": "number" },
+        "sequenceNumber": { "type": "number" },
+        "saleTotalKyat": { "type": "number" },
+        "paidAtCheckoutKyat": { "type": "number" },
+        "newDebtKyat": { "type": "number" },
+        "repaymentKyat": { "type": "number" },
+        "correctionKyat": { "type": "number" },
+        "debtDeltaKyat": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "customerId", "customerCode", "type", "voucherNumber", "sourceId", "idempotencyKey", "businessDate", "effectiveAtMs", "sequenceNumber", "saleTotalKyat", "paidAtCheckoutKyat", "newDebtKyat", "repaymentKyat", "correctionKyat", "debtDeltaKyat", "note", "actorUid", "actorName"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Strictly append-only inventory movement audit log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "productId": { "type": "string", "maxLength": 128 },
+        "sku": { "type": "string", "maxLength": 48 },
+        "productNameMm": { "type": "string", "maxLength": 140 },
+        "unit": { "type": "string", "maxLength": 24 },
+        "type": { "type": "string", "enum": ["opening_stock", "stock_receipt", "adjustment", "sale_out", "reversal_sale"] },
+        "qtyDeltaMilli": { "type": "number" },
+        "stockBeforeMilli": { "type": "number" },
+        "stockAfterMilli": { "type": "number" },
+        "referenceNumber": { "type": "string", "maxLength": 64 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "effectiveAtMs": { "type": "number" },
+        "idempotencyKey": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "productId", "sku", "productNameMm", "unit", "type", "qtyDeltaMilli", "stockBeforeMilli", "stockAfterMilli", "referenceNumber", "reason", "actorUid", "actorName", "effectiveAtMs", "idempotencyKey"]
+    },
+    "CounterState": {
+      "title": "CounterState",
+      "description": "Monotonic sequential counters for customer codes and voucher numbers.",
+      "type": "object",
+      "properties": {
+        "customerSeq": { "type": "number" },
+        "invoiceSeq": { "type": "number" },
+        "paymentSeq": { "type": "number" },
+        "ledgerSeq": { "type": "number" },
+        "openingSeq": { "type": "number" },
+        "reversalSeq": { "type": "number" }
+      },
+      "required": ["customerSeq", "invoiceSeq", "paymentSeq", "ledgerSeq", "openingSeq", "reversalSeq"]
+    },
+    "IdempotencyRecord": {
+      "title": "IdempotencyRecord",
+      "description": "Immutable operation key preventing duplicate posts on retry or double-click.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 120 },
+        "operationType": { "type": "string", "maxLength": 48 },
+        "resultId": { "type": "string", "maxLength": 128 },
+        "resultNumber": { "type": "string", "maxLength": 64 },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["key", "operationType", "resultId", "resultNumber", "createdAtMs"]
+    }
+  },
+  "firestore": {
+    "/stores/{storeId}/meta/settings": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store profile settings document."
+    },
+    "/stores/{storeId}/meta/counters": {
+      "schema": { "$ref": "#/entities/CounterState" },
+      "description": "Atomic sequence counter document."
+    },
+    "/stores/{storeId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Approved store staff list (owner/cashier)."
+    },
+    "/stores/{storeId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Product categories."
+    },
+    "/stores/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store products and live stock quantities."
+    },
+    "/stores/{storeId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer directory and cached transactional debt balances."
+    },
+    "/stores/{storeId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Posted sale invoices (immutable except owner reversal metadata)."
+    },
+    "/stores/{storeId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Posted debt repayment receipts (immutable except owner reversal metadata)."
+    },
+    "/stores/{storeId}/ledgerEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/LedgerEvent" },
+      "description": "Strictly append-only customer debt ledger events."
+    },
+    "/stores/{storeId}/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Strictly append-only stock movement audit records."
+    },
+    "/stores/{storeId}/idempotencyKeys/{keyId}": {
+      "schema": { "$ref": "#/entities/IdempotencyRecord" },
+      "description": "Immutable idempotency guard records."
+    }
+  }
+}

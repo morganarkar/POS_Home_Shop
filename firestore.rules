@@ -1,0 +1,404 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared hardened primitives ----
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function emailKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    // Bootstrapped owner identity (explicit verified email, NEVER first visitor!)
+    function isBootstrappedOwner() {
+      return isSignedIn() && request.auth.token.email.lower() == 'rkargyi.rk57@gmail.com';
+    }
+
+    function isOwner(storeId) {
+      return isBootstrappedOwner() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/stores/$(storeId)/staff/$(emailKey(request.auth.token.email))) &&
+        get(/databases/$(database)/documents/stores/$(storeId)/staff/$(emailKey(request.auth.token.email))).data.active == true &&
+        get(/databases/$(database)/documents/stores/$(storeId)/staff/$(emailKey(request.auth.token.email))).data.role == 'owner' &&
+        get(/databases/$(database)/documents/stores/$(storeId)/staff/$(emailKey(request.auth.token.email))).data.email == request.auth.token.email.lower()
+      );
+    }
+
+    function isStaff(storeId) {
+      return isBootstrappedOwner() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/stores/$(storeId)/staff/$(emailKey(request.auth.token.email))) &&
+        get(/databases/$(database)/documents/stores/$(storeId)/staff/$(emailKey(request.auth.token.email))).data.active == true &&
+        get(/databases/$(database)/documents/stores/$(storeId)/staff/$(emailKey(request.auth.token.email))).data.email == request.auth.token.email.lower()
+      );
+    }
+
+    // Startup connection test doc (read-only for signed-in users)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // ---- Validation blueprints ----
+    function isValidSettings(d) {
+      return d.keys().hasAll(['storeId', 'shopName', 'phone', 'address', 'receiptFooter', 'updatedAtMs', 'updatedBy'])
+        && d.keys().hasOnly(['storeId', 'shopName', 'phone', 'address', 'receiptFooter', 'updatedAtMs', 'updatedBy'])
+        && d.storeId is string && d.storeId.size() >= 1 && d.storeId.size() <= 64
+        && d.shopName is string && d.shopName.size() >= 1 && d.shopName.size() <= 120
+        && d.phone is string && d.phone.size() <= 40
+        && d.address is string && d.address.size() <= 200
+        && d.receiptFooter is string && d.receiptFooter.size() <= 200
+        && d.updatedAtMs is number
+        && d.updatedBy is string && d.updatedBy.size() <= 160;
+    }
+
+    function isValidStaff(d) {
+      return d.keys().hasAll(['id', 'email', 'displayName', 'role', 'active', 'addedAtMs', 'addedBy'])
+        && d.keys().hasOnly(['id', 'email', 'displayName', 'role', 'active', 'addedAtMs', 'addedBy'])
+        && isValidId(d.id)
+        && d.email is string && d.email.size() >= 3 && d.email.size() <= 160
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 120
+        && d.role in ['owner', 'cashier']
+        && d.active is bool
+        && d.addedAtMs is number
+        && d.addedBy is string && d.addedBy.size() <= 160;
+    }
+
+    function isValidCategory(d) {
+      return d.keys().hasAll(['id', 'nameMm', 'sortOrder', 'archived', 'createdAtMs', 'updatedAtMs'])
+        && d.keys().hasOnly(['id', 'nameMm', 'sortOrder', 'archived', 'createdAtMs', 'updatedAtMs'])
+        && isValidId(d.id)
+        && d.nameMm is string && d.nameMm.size() >= 1 && d.nameMm.size() <= 80
+        && d.sortOrder is number
+        && d.archived is bool
+        && d.createdAtMs is number
+        && d.updatedAtMs is number;
+    }
+
+    function isValidProduct(d) {
+      return d.keys().hasAll(['id', 'sku', 'barcode', 'nameMm', 'categoryId', 'unit', 'allowFractional', 'priceKyat', 'stockMilli', 'lowStockMilli', 'archived', 'searchText', 'createdAtMs', 'updatedAtMs'])
+        && d.keys().hasOnly(['id', 'sku', 'barcode', 'nameMm', 'categoryId', 'unit', 'allowFractional', 'priceKyat', 'stockMilli', 'lowStockMilli', 'archived', 'searchText', 'createdAtMs', 'updatedAtMs'])
+        && isValidId(d.id)
+        && d.sku is string && d.sku.size() >= 1 && d.sku.size() <= 48
+        && d.barcode is string && d.barcode.size() <= 64
+        && d.nameMm is string && d.nameMm.size() >= 1 && d.nameMm.size() <= 140
+        && d.categoryId is string && d.categoryId.size() >= 1 && d.categoryId.size() <= 128
+        && d.unit is string && d.unit.size() >= 1 && d.unit.size() <= 24
+        && d.allowFractional is bool
+        && d.priceKyat is int && d.priceKyat >= 0
+        && d.stockMilli is int && d.stockMilli >= 0
+        && d.lowStockMilli is int && d.lowStockMilli >= 0
+        && d.archived is bool
+        && d.searchText is string && d.searchText.size() <= 400
+        && d.createdAtMs is number
+        && d.updatedAtMs is number;
+    }
+
+    function isValidCustomer(d) {
+      return d.keys().hasAll(['id', 'code', 'name', 'phone', 'address', 'notes', 'archived', 'currentDebtKyat', 'openingBalanceEntered', 'lastPaymentAtMs', 'lastPaymentAmountKyat', 'searchText', 'createdAtMs', 'createdBy', 'updatedAtMs'])
+        && d.keys().hasOnly(['id', 'code', 'name', 'phone', 'address', 'notes', 'archived', 'currentDebtKyat', 'openingBalanceEntered', 'lastPaymentAtMs', 'lastPaymentAmountKyat', 'searchText', 'createdAtMs', 'createdBy', 'updatedAtMs'])
+        && isValidId(d.id)
+        && d.code is string && d.code.size() >= 2 && d.code.size() <= 24 && d.code.matches('^C[0-9]{3,}$')
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && d.phone is string && d.phone.size() <= 40
+        && d.address is string && d.address.size() <= 200
+        && d.notes is string && d.notes.size() <= 500
+        && d.archived is bool
+        && d.currentDebtKyat is int && d.currentDebtKyat >= 0
+        && d.openingBalanceEntered is bool
+        && (d.lastPaymentAtMs == null || d.lastPaymentAtMs is number)
+        && (d.lastPaymentAmountKyat == null || (d.lastPaymentAmountKyat is int && d.lastPaymentAmountKyat >= 0))
+        && d.searchText is string && d.searchText.size() <= 500
+        && d.createdAtMs is number
+        && d.createdBy is string && d.createdBy.size() <= 160
+        && d.updatedAtMs is number;
+    }
+
+    function isValidInvoice(d) {
+      return d.keys().hasAll(['id', 'invoiceNumber', 'idempotencyKey', 'businessDate', 'effectiveAtMs', 'sequenceNumber', 'cashierUid', 'cashierName', 'customerId', 'customerCode', 'customerName', 'paymentMode', 'paymentMethod', 'lines', 'totalKyat', 'paidAtCheckoutKyat', 'cashTenderedKyat', 'changeKyat', 'debtAddedKyat', 'note', 'reversed', 'reversalId', 'reversedAtMs', 'reversedBy', 'reversalReason'])
+        && d.keys().hasOnly(['id', 'invoiceNumber', 'idempotencyKey', 'businessDate', 'effectiveAtMs', 'sequenceNumber', 'cashierUid', 'cashierName', 'customerId', 'customerCode', 'customerName', 'paymentMode', 'paymentMethod', 'lines', 'totalKyat', 'paidAtCheckoutKyat', 'cashTenderedKyat', 'changeKyat', 'debtAddedKyat', 'note', 'reversed', 'reversalId', 'reversedAtMs', 'reversedBy', 'reversalReason'])
+        && isValidId(d.id)
+        && d.invoiceNumber is string && d.invoiceNumber.size() >= 4 && d.invoiceNumber.size() <= 40
+        && d.idempotencyKey is string && d.idempotencyKey.size() >= 1 && d.idempotencyKey.size() <= 120
+        && d.businessDate is string && d.businessDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && d.effectiveAtMs is number
+        && d.sequenceNumber is int && d.sequenceNumber >= 1
+        && d.cashierUid is string && d.cashierUid.size() <= 128
+        && d.cashierName is string && d.cashierName.size() <= 120
+        && (d.customerId == null || isValidId(d.customerId))
+        && (d.customerCode == null || (d.customerCode is string && d.customerCode.size() <= 24))
+        && (d.customerName == null || (d.customerName is string && d.customerName.size() <= 120))
+        && d.paymentMode in ['cash', 'credit', 'partial']
+        && d.paymentMethod in ['cash', 'kbzpay', 'wavepay', 'bank']
+        && d.lines is list && d.lines.size() >= 1 && d.lines.size() <= 200 && d.lines[0] is map
+        && d.totalKyat is int && d.totalKyat >= 0
+        && d.paidAtCheckoutKyat is int && d.paidAtCheckoutKyat >= 0 && d.paidAtCheckoutKyat <= d.totalKyat
+        && d.cashTenderedKyat is int && d.cashTenderedKyat >= d.paidAtCheckoutKyat
+        && d.changeKyat is int && d.changeKyat == d.cashTenderedKyat - d.paidAtCheckoutKyat
+        && d.debtAddedKyat is int && d.debtAddedKyat == d.totalKyat - d.paidAtCheckoutKyat
+        && (d.debtAddedKyat == 0 || d.customerId != null)
+        && d.note is string && d.note.size() <= 500
+        && d.reversed is bool
+        && (d.reversed == false
+            ? (d.reversalId == null && d.reversedAtMs == null && d.reversedBy == null && d.reversalReason == null)
+            : (d.reversalId is string && d.reversalId.size() >= 1 && d.reversalId.size() <= 128
+               && d.reversedAtMs is number
+               && d.reversedBy is string && d.reversedBy.size() <= 160
+               && d.reversalReason is string && d.reversalReason.size() >= 1 && d.reversalReason.size() <= 300));
+    }
+
+    function isValidPayment(d) {
+      return d.keys().hasAll(['id', 'receiptNumber', 'idempotencyKey', 'businessDate', 'effectiveAtMs', 'sequenceNumber', 'customerId', 'customerCode', 'customerName', 'amountKyat', 'debtBeforeKyat', 'debtAfterKyat', 'method', 'reference', 'note', 'staffUid', 'staffName', 'reversed', 'reversalId', 'reversedAtMs', 'reversedBy', 'reversalReason'])
+        && d.keys().hasOnly(['id', 'receiptNumber', 'idempotencyKey', 'businessDate', 'effectiveAtMs', 'sequenceNumber', 'customerId', 'customerCode', 'customerName', 'amountKyat', 'debtBeforeKyat', 'debtAfterKyat', 'method', 'reference', 'note', 'staffUid', 'staffName', 'reversed', 'reversalId', 'reversedAtMs', 'reversedBy', 'reversalReason'])
+        && isValidId(d.id)
+        && d.receiptNumber is string && d.receiptNumber.size() >= 4 && d.receiptNumber.size() <= 40
+        && d.idempotencyKey is string && d.idempotencyKey.size() >= 1 && d.idempotencyKey.size() <= 120
+        && d.businessDate is string && d.businessDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && d.effectiveAtMs is number
+        && d.sequenceNumber is int && d.sequenceNumber >= 1
+        && isValidId(d.customerId)
+        && d.customerCode is string && d.customerCode.size() <= 24
+        && d.customerName is string && d.customerName.size() <= 120
+        && d.amountKyat is int && d.amountKyat > 0
+        && d.debtBeforeKyat is int && d.debtBeforeKyat >= d.amountKyat
+        && d.debtAfterKyat is int && d.debtAfterKyat == d.debtBeforeKyat - d.amountKyat
+        && d.method in ['cash', 'kbzpay', 'wavepay', 'bank']
+        && d.reference is string && d.reference.size() <= 100
+        && d.note is string && d.note.size() <= 500
+        && d.staffUid is string && d.staffUid.size() <= 128
+        && d.staffName is string && d.staffName.size() <= 120
+        && d.reversed is bool
+        && (d.reversed == false
+            ? (d.reversalId == null && d.reversedAtMs == null && d.reversedBy == null && d.reversalReason == null)
+            : (d.reversalId is string && d.reversalId.size() >= 1 && d.reversalId.size() <= 128
+               && d.reversedAtMs is number
+               && d.reversedBy is string && d.reversedBy.size() <= 160
+               && d.reversalReason is string && d.reversalReason.size() >= 1 && d.reversalReason.size() <= 300));
+    }
+
+    function isValidLedgerEvent(d) {
+      return d.keys().hasAll(['id', 'customerId', 'customerCode', 'type', 'voucherNumber', 'sourceId', 'reversedSourceId', 'idempotencyKey', 'businessDate', 'effectiveAtMs', 'sequenceNumber', 'saleTotalKyat', 'paidAtCheckoutKyat', 'newDebtKyat', 'repaymentKyat', 'correctionKyat', 'debtDeltaKyat', 'note', 'actorUid', 'actorName'])
+        && d.keys().hasOnly(['id', 'customerId', 'customerCode', 'type', 'voucherNumber', 'sourceId', 'reversedSourceId', 'idempotencyKey', 'businessDate', 'effectiveAtMs', 'sequenceNumber', 'saleTotalKyat', 'paidAtCheckoutKyat', 'newDebtKyat', 'repaymentKyat', 'correctionKyat', 'debtDeltaKyat', 'note', 'actorUid', 'actorName'])
+        && isValidId(d.id)
+        && isValidId(d.customerId)
+        && d.customerCode is string && d.customerCode.size() <= 24
+        && d.type in ['opening_balance', 'sale_credit', 'repayment', 'reversal_sale', 'reversal_repayment', 'reversal_opening']
+        && d.voucherNumber is string && d.voucherNumber.size() <= 40
+        && isValidId(d.sourceId)
+        && (d.reversedSourceId == null || isValidId(d.reversedSourceId))
+        && d.idempotencyKey is string && d.idempotencyKey.size() <= 120
+        && d.businessDate is string && d.businessDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && d.effectiveAtMs is number
+        && d.sequenceNumber is int && d.sequenceNumber >= 1
+        && d.saleTotalKyat is int
+        && d.paidAtCheckoutKyat is int
+        && (d.type == 'reversal_sale'
+            ? (d.saleTotalKyat <= 0 && d.paidAtCheckoutKyat <= 0)
+            : (d.saleTotalKyat >= 0 && d.paidAtCheckoutKyat >= 0))
+        && d.newDebtKyat is int && d.newDebtKyat >= 0
+        && d.repaymentKyat is int && d.repaymentKyat >= 0
+        && d.correctionKyat is int
+        && d.debtDeltaKyat is int
+        && d.note is string && d.note.size() <= 500
+        && d.actorUid is string && d.actorUid.size() <= 128
+        && d.actorName is string && d.actorName.size() <= 120;
+    }
+
+    function isValidStockMovement(d) {
+      return d.keys().hasAll(['id', 'productId', 'sku', 'productNameMm', 'unit', 'type', 'qtyDeltaMilli', 'stockBeforeMilli', 'stockAfterMilli', 'referenceNumber', 'reason', 'actorUid', 'actorName', 'effectiveAtMs', 'idempotencyKey'])
+        && d.keys().hasOnly(['id', 'productId', 'sku', 'productNameMm', 'unit', 'type', 'qtyDeltaMilli', 'stockBeforeMilli', 'stockAfterMilli', 'referenceNumber', 'reason', 'actorUid', 'actorName', 'effectiveAtMs', 'idempotencyKey'])
+        && isValidId(d.id)
+        && isValidId(d.productId)
+        && d.sku is string && d.sku.size() <= 48
+        && d.productNameMm is string && d.productNameMm.size() <= 140
+        && d.unit is string && d.unit.size() <= 24
+        && d.type in ['opening_stock', 'stock_receipt', 'adjustment', 'sale_out', 'reversal_sale']
+        && d.qtyDeltaMilli is int && d.qtyDeltaMilli != 0
+        && d.stockBeforeMilli is int && d.stockBeforeMilli >= 0
+        && d.stockAfterMilli is int && d.stockAfterMilli >= 0 && d.stockAfterMilli == d.stockBeforeMilli + d.qtyDeltaMilli
+        && d.referenceNumber is string && d.referenceNumber.size() <= 64
+        && d.reason is string && d.reason.size() <= 300
+        && d.actorUid is string && d.actorUid.size() <= 128
+        && d.actorName is string && d.actorName.size() <= 120
+        && d.effectiveAtMs is number
+        && d.idempotencyKey is string && d.idempotencyKey.size() <= 120;
+    }
+
+    function isValidCounters(d) {
+      return d.keys().hasAll(['customerSeq', 'invoiceSeq', 'paymentSeq', 'ledgerSeq', 'openingSeq', 'reversalSeq'])
+        && d.keys().hasOnly(['customerSeq', 'invoiceSeq', 'paymentSeq', 'ledgerSeq', 'openingSeq', 'reversalSeq'])
+        && d.customerSeq is int && d.customerSeq >= 0
+        && d.invoiceSeq is int && d.invoiceSeq >= 0
+        && d.paymentSeq is int && d.paymentSeq >= 0
+        && d.ledgerSeq is int && d.ledgerSeq >= 0
+        && d.openingSeq is int && d.openingSeq >= 0
+        && d.reversalSeq is int && d.reversalSeq >= 0;
+    }
+
+    function isValidIdempotency(d) {
+      return d.keys().hasAll(['key', 'operationType', 'resultId', 'resultNumber', 'createdAtMs'])
+        && d.keys().hasOnly(['key', 'operationType', 'resultId', 'resultNumber', 'createdAtMs'])
+        && isValidId(d.key)
+        && d.operationType is string && d.operationType.size() <= 48
+        && isValidId(d.resultId)
+        && d.resultNumber is string && d.resultNumber.size() <= 64
+        && d.createdAtMs is number;
+    }
+
+    // ---- Store Scoped Collections ----
+    match /stores/{storeId} {
+      allow read, write: if false;
+
+      match /meta/settings {
+        allow get: if isValidId(storeId) && isStaff(storeId);
+        allow create, update: if isValidId(storeId) && isValidSettings(incoming()) && isOwner(storeId);
+        allow delete: if false;
+      }
+
+      match /meta/counters {
+        allow get: if isValidId(storeId) && isStaff(storeId);
+        allow create: if isValidId(storeId) && isValidCounters(incoming()) && isStaff(storeId);
+        allow update: if isValidId(storeId) && isValidCounters(incoming()) && isStaff(storeId)
+          && incoming().customerSeq >= existing().customerSeq
+          && incoming().invoiceSeq >= existing().invoiceSeq
+          && incoming().paymentSeq >= existing().paymentSeq
+          && incoming().ledgerSeq >= existing().ledgerSeq
+          && incoming().openingSeq >= existing().openingSeq
+          && incoming().reversalSeq >= existing().reversalSeq;
+        allow delete: if false;
+      }
+
+      match /staff/{staffId} {
+        allow get: if isValidId(storeId) && isValidId(staffId) && isSignedIn() && (isOwner(storeId) || staffId == emailKey(request.auth.token.email));
+        allow list: if isValidId(storeId) && isOwner(storeId);
+        allow create, update: if isValidId(storeId) && isValidId(staffId) && isValidStaff(incoming()) && isOwner(storeId);
+        allow delete: if false;
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isValidId(storeId) && isValidId(categoryId) && isStaff(storeId);
+        allow list: if isValidId(storeId) && isStaff(storeId);
+        allow create, update: if isValidId(storeId) && isValidId(categoryId) && isValidCategory(incoming()) && isOwner(storeId);
+        allow delete: if false;
+      }
+
+      match /products/{productId} {
+        allow get: if isValidId(storeId) && isValidId(productId) && isStaff(storeId);
+        allow list: if isValidId(storeId) && isStaff(storeId);
+        allow create: if isValidId(storeId) && isValidId(productId) && isValidProduct(incoming()) && isOwner(storeId);
+        allow update: if isValidId(storeId) && isValidId(productId) && isValidProduct(incoming()) && (
+          isOwner(storeId) ||
+          (isStaff(storeId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stockMilli', 'updatedAtMs'])
+            && incoming().stockMilli < existing().stockMilli
+            && incoming().stockMilli >= 0)
+        );
+        allow delete: if false;
+      }
+
+      match /customers/{customerId} {
+        allow get: if isValidId(storeId) && isValidId(customerId) && isStaff(storeId);
+        allow list: if isValidId(storeId) && isStaff(storeId);
+        allow create: if isValidId(storeId) && isValidId(customerId) && isValidCustomer(incoming()) && isStaff(storeId)
+          && incoming().currentDebtKyat == 0
+          && incoming().openingBalanceEntered == false;
+        allow update: if isValidId(storeId) && isValidId(customerId) && isValidCustomer(incoming())
+          && incoming().code == existing().code
+          && incoming().createdAtMs == existing().createdAtMs
+          && (
+            (isOwner(storeId) && (
+              // Allow normal owner edits without accidentally clearing openingBalanceEntered
+              (!existing().openingBalanceEntered || incoming().openingBalanceEntered) ||
+              // Allow owner reversal of opening balance when reducing debt atomically
+              (existing().openingBalanceEntered == true
+                && incoming().openingBalanceEntered == false
+                && incoming().currentDebtKyat < existing().currentDebtKyat
+                && incoming().diff(existing()).affectedKeys().hasOnly(['currentDebtKyat', 'openingBalanceEntered', 'updatedAtMs']))
+            )) ||
+            (isStaff(storeId) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['currentDebtKyat', 'lastPaymentAtMs', 'lastPaymentAmountKyat', 'updatedAtMs']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'notes', 'searchText', 'updatedAtMs'])
+            ))
+          );
+        allow delete: if false;
+      }
+
+      match /invoices/{invoiceId} {
+        allow get: if isValidId(storeId) && isValidId(invoiceId) && isStaff(storeId);
+        allow list: if isValidId(storeId) && isStaff(storeId);
+        allow create: if isValidId(storeId) && isValidId(invoiceId) && isValidInvoice(incoming()) && isStaff(storeId)
+          && incoming().reversed == false
+          && incoming().cashierUid == request.auth.uid;
+        allow update: if isValidId(storeId) && isValidId(invoiceId) && isValidInvoice(incoming()) && isOwner(storeId)
+          && existing().reversed == false
+          && incoming().reversed == true
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reversed', 'reversalId', 'reversedAtMs', 'reversedBy', 'reversalReason']);
+        allow delete: if false;
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isValidId(storeId) && isValidId(paymentId) && isStaff(storeId);
+        allow list: if isValidId(storeId) && isStaff(storeId);
+        allow create: if isValidId(storeId) && isValidId(paymentId) && isValidPayment(incoming()) && isStaff(storeId)
+          && incoming().reversed == false
+          && incoming().staffUid == request.auth.uid;
+        allow update: if isValidId(storeId) && isValidId(paymentId) && isValidPayment(incoming()) && isOwner(storeId)
+          && existing().reversed == false
+          && incoming().reversed == true
+          && incoming().diff(existing()).affectedKeys().hasOnly(['reversed', 'reversalId', 'reversedAtMs', 'reversedBy', 'reversalReason']);
+        allow delete: if false;
+      }
+
+      match /ledgerEvents/{eventId} {
+        allow get: if isValidId(storeId) && isValidId(eventId) && isStaff(storeId);
+        allow list: if isValidId(storeId) && isStaff(storeId);
+        allow create: if isValidId(storeId) && isValidId(eventId) && isValidLedgerEvent(incoming())
+          && incoming().actorUid == request.auth.uid
+          && (
+            isOwner(storeId) ||
+            (isStaff(storeId) && incoming().type in ['sale_credit', 'repayment'])
+          );
+        // Strictly append-only
+        allow update, delete: if false;
+      }
+
+      match /stockMovements/{movementId} {
+        allow get: if isValidId(storeId) && isValidId(movementId) && isStaff(storeId);
+        allow list: if isValidId(storeId) && isStaff(storeId);
+        allow create: if isValidId(storeId) && isValidId(movementId) && isValidStockMovement(incoming())
+          && incoming().actorUid == request.auth.uid
+          && (
+            isOwner(storeId) ||
+            (isStaff(storeId) && incoming().type == 'sale_out')
+          );
+        // Strictly append-only
+        allow update, delete: if false;
+      }
+
+      match /idempotencyKeys/{keyId} {
+        allow get: if isValidId(storeId) && isValidId(keyId) && isStaff(storeId);
+        allow list: if false;
+        allow create: if isValidId(storeId) && isValidId(keyId) && isValidIdempotency(incoming()) && isStaff(storeId)
+          && incoming().key == keyId;
+        allow update, delete: if false;
+      }
+    }
+  }
+}

@@ -1,0 +1,877 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { Menu, Printer, WifiOff, CheckCircle2, RotateCcw } from 'lucide-react';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import {
+  CustomerFormModal,
+  Modal,
+  OpeningBalanceModal,
+  RepaymentModal,
+  ReversalModal,
+} from './components/Modals';
+import { PosView } from './components/PosView';
+import { CustomersView } from './components/CustomersView';
+import { ProductsView } from './components/ProductsView';
+import { StatementsView } from './components/StatementsView';
+import {
+  OwnerGuideModal,
+  ShopSettingsModal,
+  StaffModal,
+} from './components/SettingsModal';
+import {
+  PrintableReceipt,
+  ReceiptContent,
+  triggerBrowserPrint,
+} from './components/ReceiptPrintView';
+import { StatementPrintContent } from './components/StatementPrintView';
+import { StoreSnapshot } from './domain/storeEngine';
+import {
+  AuthSession,
+  CartItem,
+  Customer,
+  Invoice,
+  MonthlyCustomerStatement,
+  Payment,
+  PaymentMethod,
+  PaymentMode,
+} from './domain/types';
+import { demoRepository, resetDemoStore } from './services/demoStore';
+import {
+  auth,
+  googleProvider,
+  hasValidFirebaseConfig,
+  testConnection,
+} from './services/firebase';
+import {
+  createFirestoreRepository,
+  ensureLiveStoreInitialized,
+  lookupStaffRole,
+} from './services/firestoreRepo';
+import { StoreRepository } from './services/repository';
+
+type NavTab = 'pos' | 'customers' | 'products' | 'statements';
+
+function MainApp() {
+  const [authReady, setAuthReady] = useState(!hasValidFirebaseConfig);
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const [snapshot, setSnapshot] = useState<StoreSnapshot | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState('');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<NavTab>('pos');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  // Preserved POS state across tab switches & offline blips
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [posCustomerId, setPosCustomerId] = useState<string | null>(null);
+  const [statementCustomerId, setStatementCustomerId] = useState<string | null>(null);
+
+  // Modals
+  const [customerModal, setCustomerModal] = useState<{ open: boolean; editing: Customer | null; selectInPos?: boolean }>({
+    open: false,
+    editing: null,
+  });
+  const [repaymentCustomer, setRepaymentCustomer] = useState<Customer | null>(null);
+  const [openingCustomer, setOpeningCustomer] = useState<Customer | null>(null);
+  const [reversalTarget, setReversalTarget] = useState<{
+    targetType: 'invoice' | 'payment' | 'opening_balance';
+    targetId: string;
+    label: string;
+  } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [staffOpen, setStaffOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  // Printable state
+  const [receiptPreview, setReceiptPreview] = useState<PrintableReceipt | null>(null);
+  const [printStatement, setPrintStatement] = useState<MonthlyCustomerStatement | null>(null);
+
+  // Network offline detection
+  const [offline, setOffline] = useState(() => !navigator.onLine);
+  useEffect(() => {
+    const onOnline = () => setOffline(false);
+    const onOffline = () => setOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Close settings dropdown on outside click
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [menuOpen]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3200);
+  }, []);
+
+  const repository: StoreRepository | null = useMemo(() => {
+    if (!session) return null;
+    if (session.mode === 'demo') return demoRepository;
+    return createFirestoreRepository(session.role);
+  }, [session]);
+
+  const refreshData = useCallback(async (repo: StoreRepository) => {
+    setLoadingData(true);
+    setDataError('');
+    try {
+      const next = await repo.loadSnapshot();
+      setSnapshot(next);
+    } catch (err) {
+      let msg = err instanceof Error ? err.message : 'ဒေတာ ရယူမရပါ။';
+      try {
+        const parsed = JSON.parse(msg);
+        if (parsed?.error) msg = parsed.error;
+      } catch {
+        // leave plain message
+      }
+      setDataError(msg);
+    } finally {
+      setLoadingData(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (repository) {
+      void refreshData(repository);
+    }
+  }, [repository, refreshData]);
+
+  // Listen to Firebase Auth state (only in live mode when configured)
+  useEffect(() => {
+    if (!hasValidFirebaseConfig || !auth) {
+      setAuthReady(true);
+      return;
+    }
+    const firebaseAuth = auth;
+    const unsub = onAuthStateChanged(firebaseAuth, async (user) => {
+      if (!user) {
+        setSession((prev) => (prev?.mode === 'demo' ? prev : null));
+        setAuthReady(true);
+        return;
+      }
+      setAuthError('');
+      try {
+        await testConnection();
+        const idToken = await user.getIdToken();
+        const meResp = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!meResp.ok) {
+          const errData = (await meResp.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errData.error || 'အကောင့်အတည်ပြုမရပါ။');
+        }
+        const me = (await meResp.json()) as {
+          uid: string;
+          email: string;
+          displayName: string;
+          isConfiguredOwner: boolean;
+        };
+
+        let resolvedRole: 'owner' | 'cashier' | null = me.isConfiguredOwner ? 'owner' : null;
+        if (!resolvedRole) {
+          const staffMatch = await lookupStaffRole(me.email);
+          if (staffMatch && staffMatch.active) {
+            resolvedRole = staffMatch.role;
+          }
+        }
+
+        if (!resolvedRole) {
+          setAuthError(
+            `${me.email} သည် ဤဆိုင်၏ ခွင့်ပြုထားသော ဝန်ထမ်းစာရင်းတွင် မပါဝင်ပါ။ ဆိုင်ပိုင်ရှင်ထံ ဆက်သွယ်၍ အီးမေးလ် ထည့်သွင်းခိုင်းပါ။`
+          );
+          await signOut(firebaseAuth);
+          setSession(null);
+          setAuthReady(true);
+          return;
+        }
+
+        if (resolvedRole === 'owner') {
+          await ensureLiveStoreInitialized(me.email, true);
+        }
+
+        setSession({
+          uid: me.uid,
+          email: me.email,
+          displayName: me.displayName,
+          role: resolvedRole,
+          mode: 'live',
+          idToken,
+        });
+        setActiveTab('pos');
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'ဝင်ရောက်ခွင့် စစ်ဆေးရာတွင် အမှားဖြစ်ပေါ်နေပါသည်။');
+        setSession(null);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsub;
+  }, []);
+
+  const handleGoogleSignIn = async () => {
+    if (!auth) return;
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google ဖြင့် ဝင်ရောက်၍ မရပါ။');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleEnterDemo = () => {
+    setAuthError('');
+    setSession({
+      uid: 'demo-owner',
+      email: 'demo@saingsayin.local',
+      displayName: 'ဆိုင်ပိုင်ရှင် (စမ်းသပ်)',
+      role: 'owner',
+      mode: 'demo',
+    });
+    setActiveTab('pos');
+    setCart([]);
+    setPosCustomerId(null);
+  };
+
+  const handleSignOut = async () => {
+    setMenuOpen(false);
+    if (session?.mode === 'live' && auth) {
+      await signOut(auth);
+    }
+    setSession(null);
+    setSnapshot(null);
+    setCart([]);
+    setPosCustomerId(null);
+  };
+
+  const handleResetDemo = async () => {
+    resetDemoStore();
+    setMenuOpen(false);
+    setCart([]);
+    setPosCustomerId(null);
+    if (repository) {
+      await refreshData(repository);
+      showToast('စမ်းသပ်ဒေတာကို မူလအတိုင်း ပြန်လည်စတင်ပြီးပါပြီ။');
+    }
+  };
+
+  const handleSaleSubmit = async (payload: {
+    idempotencyKey: string;
+    customerId: string | null;
+    paymentMode: PaymentMode;
+    paymentMethod: PaymentMethod;
+    paidAtCheckoutKyat: number;
+    cashTenderedKyat: number;
+    lines: Array<{ productId: string; qtyMilli: number }>;
+    note: string;
+  }) => {
+    if (!repository || !session) throw new Error('စနစ်အဆင်သင့်မဖြစ်သေးပါ။');
+    const result = await repository.postSale({
+      ...payload,
+      actorUid: session.uid,
+      actorName: session.displayName,
+    });
+    await refreshData(repository);
+    setPrintStatement(null);
+    setReceiptPreview({ kind: 'invoice', data: result.invoice, isReprint: result.duplicate });
+    showToast(
+      result.duplicate
+        ? `ဤဘောက်ချာ (${result.invoice.invoiceNumber}) သိမ်းဆည်းပြီးသားဖြစ်ပါသည်။`
+        : `အရောင်းဘောက်ချာ ${result.invoice.invoiceNumber} သိမ်းဆည်းပြီးပါပြီ။`
+    );
+  };
+
+  const handleRepaymentSubmit = async (payload: {
+    idempotencyKey: string;
+    customerId: string;
+    amountKyat: number;
+    method: PaymentMethod;
+    reference: string;
+    note: string;
+  }) => {
+    if (!repository || !session) throw new Error('စနစ်အဆင်သင့်မဖြစ်သေးပါ။');
+    const result = await repository.postRepayment({
+      ...payload,
+      actorUid: session.uid,
+      actorName: session.displayName,
+    });
+    await refreshData(repository);
+    setPrintStatement(null);
+    setReceiptPreview({ kind: 'payment', data: result.payment, isReprint: result.duplicate });
+    showToast(`အကြွေးဆပ်ငွေ ${result.payment.receiptNumber} လက်ခံပြီးပါပြီ။`);
+  };
+
+  const handlePrintA4 = (stmt: MonthlyCustomerStatement) => {
+    setPrintStatement(stmt);
+    setReceiptPreview(null);
+    setTimeout(() => triggerBrowserPrint('a4'), 60);
+  };
+
+  // --- Loading Auth Gate ---
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-sm text-slate-600">ဆိုင်စာရင်း စတင်ဖွင့်လှစ်နေပါသည်...</div>
+      </div>
+    );
+  }
+
+  // --- Sign-In / Setup Gate ---
+  if (!session) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
+          <div className="space-y-1.5">
+            <h1 className="text-2xl font-bold text-slate-900">ဆိုင်စာရင်း</h1>
+            <p className="text-sm text-slate-600">
+              မြန်မာကုန်စုံဆိုင်သုံး အကြွေးစာရင်း၊ အရောင်းဘောက်ချာနှင့် လချုပ်စာရင်းစနစ်
+            </p>
+          </div>
+
+          {!hasValidFirebaseConfig && (
+            <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 space-y-2 leading-relaxed">
+              <div className="font-semibold">Firebase ချိတ်ဆက်မှု မပြည့်စုံသေးပါ</div>
+              <p>
+                အမှန်တကယ် ဒေတာသိမ်းဆည်းရန် <span className="font-mono">firebase-applet-config.json</span> ဖိုင်နှင့် Google Sign-in / Cloud Firestore စနစ်ကို ချိတ်ဆက်ပေးရပါမည်။ ချိတ်ဆက်မှုမပြီးမချင်း အရောင်းအမှန် သိမ်းဆည်းခြင်းကို ပိတ်ထားပါသည်။
+              </p>
+            </div>
+          )}
+
+          {authError && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 leading-relaxed">
+              {authError}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {hasValidFirebaseConfig && (
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={handleGoogleSignIn}
+                className="w-full py-3 px-4 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800 transition-colors disabled:opacity-50"
+              >
+                {authBusy ? 'ဝင်ရောက်နေပါသည်...' : 'Google အကောင့်ဖြင့် ဝင်ရောက်မည်'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleEnterDemo}
+              className="w-full py-2.5 px-4 bg-white border border-slate-300 text-slate-800 rounded-lg text-sm font-medium hover:bg-slate-50 transition-colors"
+            >
+              စမ်းသပ်မုဒ်ဖြင့် စမ်းကြည့်ရန် (Demo Data)
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-500 leading-relaxed">
+            သတ်မှတ်ထားသော ဆိုင်ပိုင်ရှင်နှင့် ခွင့်ပြုပြီးသား အရောင်းဝန်ထမ်းများသာ အမှန်တကယ် စာရင်းထဲ ဝင်ရောက်နိုင်ပါသည်။ စမ်းသပ်မုဒ်သည် သီးခြားဒေတာဖြင့်သာ အလုပ်လုပ်ပါသည်။
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const settings = snapshot?.settings ?? {
+    storeId: 'main-store',
+    shopName: 'ဆိုင်စာရင်း',
+    phone: '',
+    address: '',
+    receiptFooter: '',
+    updatedAtMs: Date.now(),
+    updatedBy: 'system',
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Offline Banner */}
+      {offline && (
+        <div className="bg-red-700 text-white text-xs py-2 px-4 text-center flex items-center justify-center gap-2 no-print">
+          <WifiOff className="w-4 h-4 shrink-0" />
+          <span>အင်တာနက်ချိတ်ဆက်မှု ပြတ်နေပါသည်။ လက်ရှိစာရင်းကို သိမ်းထားပေးပြီး အရောင်းအတည်ပြုမှုကို ခေတ္တပိတ်ထားပါသည်။</span>
+        </div>
+      )}
+
+      {/* Clearly Marked Isolated Demo Mode Banner */}
+      {session.mode === 'demo' && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 text-xs py-1.5 px-4 text-center no-print">
+          စမ်းသပ်မုဒ် (Demo Mode) — ဤဒေတာများသည် အမှန်တကယ် ဆိုင်စာရင်းနှင့် သီးခြားခွဲထားသော စမ်းသပ်ဒေတာများသာ ဖြစ်ပါသည်။
+        </div>
+      )}
+
+      {/* Clean 3-Zone Top Navigation Bar */}
+      <header className="sticky top-0 z-40 bg-white border-b border-slate-200 no-print">
+        <div className="max-w-[1440px] mx-auto px-4 lg:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
+          {/* Zone 1: Single-element brand wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('pos')}
+            className="text-base sm:text-lg font-bold text-slate-900 whitespace-nowrap shrink-0 truncate max-w-[180px]"
+          >
+            {settings.shopName}
+          </button>
+
+          {/* Zone 2: 4 concise single-line nav links (desktop) */}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {(
+              [
+                ['pos', 'အရောင်း'],
+                ['customers', 'ဖောက်သည်များ'],
+                ['products', 'ကုန်ပစ္စည်းများ'],
+                ['statements', 'လချုပ်စာရင်း'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === key
+                    ? 'border-teal-700 text-teal-800 font-semibold'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          {/* Zone 3: Small Settings / Owner Menu */}
+          <div className="relative shrink-0" ref={menuRef}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-label="မီနူး"
+              className="inline-flex items-center gap-2 px-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <span className="hidden sm:inline max-w-[120px] truncate">{session.displayName}</span>
+              <Menu className="w-4 h-4 shrink-0" />
+            </button>
+
+            {menuOpen && (
+              <div className="animate-settle absolute right-0 mt-2 w-56 bg-white border border-slate-200 rounded-xl shadow-sm py-1.5 z-50 text-sm">
+                <div className="px-3.5 py-2 border-b border-slate-100 text-xs">
+                  <div className="font-semibold text-slate-900 truncate">{session.displayName}</div>
+                  <div className="text-slate-500 truncate">{session.email}</div>
+                  <div className="text-teal-700 font-medium mt-0.5">
+                    {session.role === 'owner' ? 'ဆိုင်ပိုင်ရှင်' : 'အရောင်းဝန်ထမ်း'}
+                    {session.mode === 'demo' ? ' · စမ်းသပ်မုဒ်' : ''}
+                  </div>
+                </div>
+                {session.role === 'owner' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                      className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-slate-800"
+                    >
+                      ဆိုင်အပြင်အဆင်
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setStaffOpen(true);
+                      }}
+                      className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-slate-800"
+                    >
+                      ဝန်ထမ်းစီမံခန့်ခွဲမှု
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setGuideOpen(true);
+                  }}
+                  className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-slate-800"
+                >
+                  စတင်အသုံးပြုနည်း လမ်းညွှန်
+                </button>
+                {session.mode === 'demo' && (
+                  <button
+                    type="button"
+                    onClick={handleResetDemo}
+                    className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-amber-800 inline-flex items-center gap-2"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    စမ်းသပ်ဒေတာ ပြန်လည်စတင်ရန်
+                  </button>
+                )}
+                <div className="border-t border-slate-100 mt-1 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="w-full text-left px-3.5 py-2 hover:bg-red-50 text-red-700"
+                  >
+                    {session.mode === 'demo' ? 'စမ်းသပ်မုဒ်မှ ထွက်မည်' : 'ထွက်မည်'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Mobile Nav Row */}
+        <nav className="md:hidden flex border-t border-slate-100 bg-white overflow-x-auto">
+          {(
+            [
+              ['pos', 'အရောင်း'],
+              ['customers', 'ဖောက်သည်'],
+              ['products', 'ပစ္စည်း'],
+              ['statements', 'လချုပ်'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setActiveTab(key)}
+              className={`flex-1 py-2.5 px-2 text-xs font-medium whitespace-nowrap border-b-2 ${
+                activeTab === key
+                  ? 'border-teal-700 text-teal-800 font-semibold'
+                  : 'border-transparent text-slate-600'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      {/* Main Content */}
+      <main className="no-print">
+        {dataError && (
+          <div className="max-w-[1440px] mx-auto px-4 lg:px-6 pt-4">
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800 flex items-center justify-between gap-3">
+              <span>{dataError}</span>
+              <button
+                type="button"
+                onClick={() => repository && refreshData(repository)}
+                className="px-3 py-1.5 bg-white border border-red-300 rounded text-xs font-medium whitespace-nowrap"
+              >
+                ပြန်စမ်းမည်
+              </button>
+            </div>
+          </div>
+        )}
+
+        {loadingData && !snapshot ? (
+          <div className="max-w-[1440px] mx-auto px-4 lg:px-6 py-16 text-center text-sm text-slate-500">
+            စာရင်းဒေတာများ ရယူနေပါသည်...
+          </div>
+        ) : snapshot ? (
+          <>
+            {activeTab === 'pos' && (
+              <PosView
+                categories={snapshot.categories}
+                products={snapshot.products}
+                customers={snapshot.customers}
+                cart={cart}
+                setCart={setCart}
+                selectedCustomerId={posCustomerId}
+                setSelectedCustomerId={setPosCustomerId}
+                onQuickAddCustomer={() => setCustomerModal({ open: true, editing: null, selectInPos: true })}
+                onCollectRepayment={(c) => setRepaymentCustomer(c)}
+                onSubmitSale={handleSaleSubmit}
+                offline={offline}
+                postingBlockedReason={null}
+              />
+            )}
+
+            {activeTab === 'customers' && (
+              <CustomersView
+                customers={snapshot.customers}
+                ledgerEvents={snapshot.ledgerEvents}
+                invoices={snapshot.invoices}
+                payments={snapshot.payments}
+                role={session.role}
+                onAddCustomer={() => setCustomerModal({ open: true, editing: null })}
+                onEditCustomer={(c) => setCustomerModal({ open: true, editing: c })}
+                onToggleArchive={async (c) => {
+                  if (!repository) return;
+                  await repository.updateCustomer({
+                    id: c.id,
+                    name: c.name,
+                    phone: c.phone,
+                    address: c.address,
+                    notes: c.notes,
+                    archived: !c.archived,
+                  });
+                  await refreshData(repository);
+                  showToast(c.archived ? 'ဖောက်သည် ပြန်ဖွင့်ပြီးပါပြီ။' : 'ဖောက်သည် သိမ်းဆည်းပြီးပါပြီ။');
+                }}
+                onCollectRepayment={(c) => setRepaymentCustomer(c)}
+                onEnterOpeningBalance={(c) => setOpeningCustomer(c)}
+                onViewStatement={(c) => {
+                  setStatementCustomerId(c.id);
+                  setActiveTab('statements');
+                }}
+                onStartSaleForCustomer={(c) => {
+                  setPosCustomerId(c.id);
+                  setActiveTab('pos');
+                }}
+                onReprintInvoice={(inv: Invoice) => {
+                  setPrintStatement(null);
+                  setReceiptPreview({ kind: 'invoice', data: inv, isReprint: true });
+                }}
+                onReprintPayment={(pay: Payment) => {
+                  setPrintStatement(null);
+                  setReceiptPreview({ kind: 'payment', data: pay, isReprint: true });
+                }}
+                onReverse={(targetType, targetId, label) => setReversalTarget({ targetType, targetId, label })}
+              />
+            )}
+
+            {activeTab === 'products' && (
+              <ProductsView
+                categories={snapshot.categories}
+                products={snapshot.products}
+                movements={snapshot.stockMovements}
+                role={session.role}
+                offline={offline}
+                onSaveCategory={async (input) => {
+                  if (!repository) return;
+                  await repository.saveCategory(input);
+                  await refreshData(repository);
+                  showToast('အမျိုးအစား သိမ်းဆည်းပြီးပါပြီ။');
+                }}
+                onSaveProduct={async (input) => {
+                  if (!repository) return;
+                  await repository.saveProduct(input, { uid: session.uid, name: session.displayName });
+                  await refreshData(repository);
+                  showToast('ကုန်ပစ္စည်း သိမ်းဆည်းပြီးပါပြီ။');
+                }}
+                onAdjustStock={async (payload) => {
+                  if (!repository) return;
+                  await repository.postStockAdjustment({
+                    ...payload,
+                    actorUid: session.uid,
+                    actorName: session.displayName,
+                  });
+                  await refreshData(repository);
+                  showToast('လက်ကျန်စာရင်း ပြင်ဆင်ပြီးပါပြီ။');
+                }}
+              />
+            )}
+
+            {activeTab === 'statements' && (
+              <StatementsView
+                settings={settings}
+                session={session}
+                customers={snapshot.customers}
+                ledgerEvents={snapshot.ledgerEvents}
+                invoices={snapshot.invoices}
+                payments={snapshot.payments}
+                selectedCustomerId={statementCustomerId}
+                onSelectCustomerId={setStatementCustomerId}
+                onPrintA4Statement={handlePrintA4}
+                onReprintInvoice={(inv: Invoice) => {
+                  setPrintStatement(null);
+                  setReceiptPreview({ kind: 'invoice', data: inv, isReprint: true });
+                }}
+                onReprintPayment={(pay: Payment) => {
+                  setPrintStatement(null);
+                  setReceiptPreview({ kind: 'payment', data: pay, isReprint: true });
+                }}
+              />
+            )}
+          </>
+        ) : null}
+      </main>
+
+      {/* Modals */}
+      {customerModal.open && snapshot && (
+        <CustomerFormModal
+          existingCustomers={snapshot.customers}
+          editing={customerModal.editing}
+          onClose={() => setCustomerModal({ open: false, editing: null })}
+          disabled={offline}
+          onSubmit={async (data) => {
+            if (!repository) return;
+            if (data.id) {
+              await repository.updateCustomer({
+                id: data.id,
+                name: data.name,
+                phone: data.phone,
+                address: data.address,
+                notes: data.notes,
+              });
+              showToast('ဖောက်သည်အချက်အလက် ပြင်ဆင်ပြီးပါပြီ။');
+            } else {
+              const created = await repository.createCustomer(
+                { name: data.name, phone: data.phone, address: data.address, notes: data.notes },
+                session.email
+              );
+              if (customerModal.selectInPos) {
+                setPosCustomerId(created.id);
+              }
+              showToast(`ဖောက်သည်အသစ် ${created.code} ထည့်သွင်းပြီးပါပြီ။`);
+            }
+            await refreshData(repository);
+          }}
+        />
+      )}
+
+      {repaymentCustomer && (
+        <RepaymentModal
+          customer={repaymentCustomer}
+          onClose={() => setRepaymentCustomer(null)}
+          onSubmit={handleRepaymentSubmit}
+          offline={offline}
+        />
+      )}
+
+      {openingCustomer && (
+        <OpeningBalanceModal
+          customer={openingCustomer}
+          onClose={() => setOpeningCustomer(null)}
+          offline={offline}
+          onSubmit={async (payload) => {
+            if (!repository) return;
+            await repository.postOpeningBalance({
+              ...payload,
+              actorUid: session.uid,
+              actorName: session.displayName,
+            });
+            await refreshData(repository);
+            showToast('စာအုပ်ဟောင်း အဖွင့်လက်ကျန် ထည့်သွင်းပြီးပါပြီ။');
+          }}
+        />
+      )}
+
+      {reversalTarget && (
+        <ReversalModal
+          label={reversalTarget.label}
+          onClose={() => setReversalTarget(null)}
+          offline={offline}
+          onSubmit={async (reason, idempotencyKey) => {
+            if (!repository) return;
+            const res = await repository.postReversal({
+              idempotencyKey,
+              targetType: reversalTarget.targetType,
+              targetId: reversalTarget.targetId,
+              reason,
+              actorUid: session.uid,
+              actorName: session.displayName,
+            });
+            await refreshData(repository);
+            showToast(`ပယ်ဖျက်စာရင်း ${res.reversalNumber} မှတ်တမ်းတင်ပြီးပါပြီ။`);
+          }}
+        />
+      )}
+
+      {settingsOpen && snapshot && (
+        <ShopSettingsModal
+          settings={snapshot.settings}
+          onClose={() => setSettingsOpen(false)}
+          offline={offline}
+          onSave={async (next) => {
+            if (!repository) return;
+            await repository.saveSettings(next, session.email);
+            await refreshData(repository);
+            showToast('ဆိုင်အချက်အလက် သိမ်းဆည်းပြီးပါပြီ။');
+          }}
+        />
+      )}
+
+      {staffOpen && snapshot && (
+        <StaffModal
+          staff={snapshot.staff}
+          onClose={() => setStaffOpen(false)}
+          offline={offline}
+          onSave={async (input) => {
+            if (!repository) return;
+            await repository.saveStaff(input, session.email);
+            await refreshData(repository);
+            showToast('ဝန်ထမ်းစာရင်း သိမ်းဆည်းပြီးပါပြီ။');
+          }}
+        />
+      )}
+
+      {guideOpen && <OwnerGuideModal onClose={() => setGuideOpen(false)} />}
+
+      {/* 80mm Receipt Preview Modal */}
+      {receiptPreview && (
+        <Modal
+          title={receiptPreview.kind === 'invoice' ? 'အရောင်းဘောက်ချာ (80mm)' : 'ငွေလက်ခံဘောက်ချာ (80mm)'}
+          onClose={() => setReceiptPreview(null)}
+          maxWidthClass="max-w-sm"
+        >
+          <div className="space-y-4">
+            <div className="p-3 border border-slate-200 rounded-lg bg-white">
+              <ReceiptContent settings={settings} receipt={receiptPreview} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReceiptPreview(null)}
+                className="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-700"
+              >
+                ပိတ်မည်
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrintStatement(null);
+                  setTimeout(() => triggerBrowserPrint('receipt'), 40);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-teal-700 text-white rounded-lg text-sm font-medium hover:bg-teal-800"
+              >
+                <Printer className="w-4 h-4" />
+                ပရင့်ထုတ်မည်
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Toast Feedback */}
+      {toast && (
+        <div className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs px-4 py-2.5 rounded-lg shadow-sm inline-flex items-center gap-2 no-print animate-settle max-w-[90vw]">
+          <CheckCircle2 className="w-4 h-4 text-teal-400 shrink-0" />
+          <span className="truncate">{toast}</span>
+        </div>
+      )}
+
+      {/* Dedicated Print-Only Mount */}
+      <div className="print-only-container">
+        {printStatement ? (
+          <StatementPrintContent settings={settings} statement={printStatement} />
+        ) : receiptPreview ? (
+          <ReceiptContent settings={settings} receipt={receiptPreview} />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MainApp />
+    </ErrorBoundary>
+  );
+}

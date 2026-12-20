@@ -1,0 +1,6 @@
+{
+  "name": "ဆိုင်စာရင်း",
+  "description": "မြန်မာကုန်စုံဆိုင်သုံး အကြွေးစာရင်း၊ အရောင်းဘောက်ချာနှင့် လချုပ်စာရင်းစနစ်",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
