@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { Menu, Printer, WifiOff, CheckCircle2, RotateCcw } from 'lucide-react';
+import { Menu, Printer, WifiOff, CheckCircle2, RotateCcw, Copy, Check } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   CustomerFormModal,
@@ -38,6 +38,7 @@ import {
 import { demoRepository, resetDemoStore } from './services/demoStore';
 import {
   auth,
+  firebaseProjectId,
   googleProvider,
   hasValidFirebaseConfig,
   testConnection,
@@ -51,10 +52,62 @@ import { StoreRepository } from './services/repository';
 
 type NavTab = 'pos' | 'customers' | 'products' | 'statements';
 
+function getAuthErrorInfo(err: unknown): { message: string; unauthorizedDomain?: string } {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+
+  if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
+    const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+    return {
+      unauthorizedDomain: hostname,
+      message: 'ဤဝဘ်လိပ်စာ (Domain) ကို Firebase Authentication တွင် ခွင့်ပြုမထားသေးပါ။',
+    };
+  }
+  if (code === 'auth/popup-blocked') {
+    return {
+      message:
+        'ဘရောက်ဇာက Google ဝင်ရောက်သည့် ဝင်းဒိုး (Popup) ကို ပိတ်ထားပါသည်။ Popup ခွင့်ပြုပြီး ပြန်စမ်းပါ။',
+    };
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return {
+      message: 'Google အကောင့် ရွေးချယ်မှုကို ပိတ်လိုက်ပါသည်။ လိုအပ်ပါက ပြန်လည်ဝင်ရောက်ပါ။',
+    };
+  }
+  if (code === 'auth/network-request-failed') {
+    return {
+      message: 'အင်တာနက်ချိတ်ဆက်မှု မအောင်မြင်ပါ။ လိုင်းစစ်ဆေးပြီး ပြန်စမ်းပါ။',
+    };
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      message: 'Firebase တွင် Google Sign-in စနစ်ကို ဖွင့်မထားသေးပါ။ ဆိုင်ပိုင်ရှင်မှ စစ်ဆေးပေးပါ။',
+    };
+  }
+  if (code === 'auth/too-many-requests') {
+    return {
+      message: 'အကြိမ်ရေ များစွာ ကြိုးစားထားပါသည်။ ခေတ္တစောင့်ပြီးမှ ပြန်စမ်းပါ။',
+    };
+  }
+  if (code === 'auth/invalid-api-key' || code === 'auth/app-not-authorized') {
+    return {
+      message: 'Firebase ချိတ်ဆက်မှု အချက်အလက် မမှန်ကန်ပါ။ firebase-applet-config.json ကို စစ်ဆေးပါ။',
+    };
+  }
+  return {
+    message: rawMessage || 'Google ဖြင့် ဝင်ရောက်၍ မရပါ။',
+  };
+}
+
 function MainApp() {
   const [authReady, setAuthReady] = useState(!hasValidFirebaseConfig);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [authError, setAuthError] = useState('');
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState('');
+  const [domainCopied, setDomainCopied] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
 
   const [snapshot, setSnapshot] = useState<StoreSnapshot | null>(null);
@@ -228,18 +281,34 @@ function MainApp() {
   const handleGoogleSignIn = async () => {
     if (!auth) return;
     setAuthError('');
+    setUnauthorizedDomain('');
+    setDomainCopied(false);
     setAuthBusy(true);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google ဖြင့် ဝင်ရောက်၍ မရပါ။');
+      const info = getAuthErrorInfo(err);
+      setAuthError(info.message);
+      setUnauthorizedDomain(info.unauthorizedDomain ?? '');
     } finally {
       setAuthBusy(false);
     }
   };
 
+  const handleCopyDomain = async () => {
+    if (!unauthorizedDomain) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedDomain);
+      setDomainCopied(true);
+      setTimeout(() => setDomainCopied(false), 2000);
+    } catch {
+      setDomainCopied(false);
+    }
+  };
+
   const handleEnterDemo = () => {
     setAuthError('');
+    setUnauthorizedDomain('');
     setSession({
       uid: 'demo-owner',
       email: 'demo@saingsayin.local',
@@ -357,8 +426,47 @@ function MainApp() {
           )}
 
           {authError && (
-            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 leading-relaxed">
-              {authError}
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 leading-relaxed space-y-2.5">
+              <div className="font-semibold text-red-800">{authError}</div>
+              {unauthorizedDomain && (
+                <div className="space-y-2 pt-1 border-t border-red-200/80">
+                  <p className="text-red-800/90">
+                    Firebase Console → Authentication → Settings → Authorized domains တွင် အောက်ပါလိပ်စာကို ထည့်သွင်းပြီး စာမျက်နှာကို ပြန်ဖွင့်ပါ။
+                  </p>
+                  <div className="flex items-center gap-2 bg-white border border-red-200 rounded-md px-2.5 py-2">
+                    <code className="font-mono text-[11px] text-slate-900 break-all flex-1 select-all">
+                      {unauthorizedDomain}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={handleCopyDomain}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded shrink-0"
+                    >
+                      {domainCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-teal-700" />
+                          ကူးပြီး
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          ကူးယူ
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {firebaseProjectId && (
+                    <a
+                      href={`https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block text-[11px] font-medium text-teal-800 underline hover:text-teal-900"
+                    >
+                      Firebase Authorized domains စာမျက်နှာ ဖွင့်ရန် ({firebaseProjectId})
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
