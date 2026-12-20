@@ -38,6 +38,7 @@ import {
 import { demoRepository, resetDemoStore } from './services/demoStore';
 import {
   auth,
+  BOOTSTRAPPED_OWNER_EMAIL,
   firebaseProjectId,
   googleProvider,
   hasValidFirebaseConfig,
@@ -221,21 +222,62 @@ function MainApp() {
       }
       setAuthError('');
       try {
-        await testConnection();
-        const idToken = await user.getIdToken();
-        const meResp = await fetch('/api/auth/me', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        });
-        if (!meResp.ok) {
-          const errData = (await meResp.json().catch(() => ({}))) as { error?: string };
-          throw new Error(errData.error || 'အကောင့်အတည်ပြုမရပါ။');
+        if (!user.email || !user.emailVerified) {
+          setAuthError('အီးမေးလ် အတည်ပြုထားခြင်း မရှိသေးပါ။ အတည်ပြုပြီးသား Google အကောင့်ဖြင့် ဝင်ရောက်ပါ။');
+          await signOut(firebaseAuth);
+          setSession(null);
+          setAuthReady(true);
+          return;
         }
-        const me = (await meResp.json()) as {
+
+        await testConnection().catch(() => false);
+        const idToken = await user.getIdToken();
+
+        let me: {
           uid: string;
           email: string;
           displayName: string;
           isConfiguredOwner: boolean;
-        };
+        } | null = null;
+
+        // Prefer server-side RS256 ID token verification when the Express API is reachable.
+        // Shared/static hosts (such as ais-pre-* preview) may return 404/HTML with no /api backend;
+        // in that case, fall back to Firebase Auth + Cloud Firestore Security Rules verification.
+        let serverRejection: string | null = null;
+        try {
+          const meResp = await fetch('/api/auth/me', {
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          const contentType = meResp.headers.get('content-type') || '';
+          const isJson = contentType.includes('application/json');
+
+          if (meResp.ok && isJson) {
+            me = (await meResp.json()) as {
+              uid: string;
+              email: string;
+              displayName: string;
+              isConfiguredOwner: boolean;
+            };
+          } else if (!meResp.ok && isJson && (meResp.status === 401 || meResp.status === 403)) {
+            const errData = (await meResp.json().catch(() => ({}))) as { error?: string };
+            serverRejection = errData.error || 'အကောင့်အတည်ပြုမရပါ။ ပြန်လည်ဝင်ရောက်ပါ။';
+          }
+        } catch {
+          // Network/404/static host: continue to Firestore rules-backed identity check
+        }
+        if (serverRejection) {
+          throw new Error(serverRejection);
+        }
+
+        if (!me) {
+          const normalizedEmail = user.email.trim().toLowerCase();
+          me = {
+            uid: user.uid,
+            email: normalizedEmail,
+            displayName: user.displayName?.trim() || normalizedEmail,
+            isConfiguredOwner: normalizedEmail === BOOTSTRAPPED_OWNER_EMAIL,
+          };
+        }
 
         let resolvedRole: 'owner' | 'cashier' | null = me.isConfiguredOwner ? 'owner' : null;
         if (!resolvedRole) {
@@ -269,7 +311,18 @@ function MainApp() {
         });
         setActiveTab('pos');
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'ဝင်ရောက်ခွင့် စစ်ဆေးရာတွင် အမှားဖြစ်ပေါ်နေပါသည်။');
+        let msg = err instanceof Error ? err.message : 'ဝင်ရောက်ခွင့် စစ်ဆေးရာတွင် အမှားဖြစ်ပေါ်နေပါသည်။';
+        try {
+          const parsed = JSON.parse(msg) as { error?: string };
+          if (parsed?.error) {
+            msg = parsed.error.includes('Missing or insufficient permissions')
+              ? 'Firestore ခွင့်ပြုချက် မရှိသေးပါ။ ဆိုင်ပိုင်ရှင် အကောင့်ဖြင့် ဝင်ရောက်မှုနှင့် Security Rules ကို စစ်ဆေးပါ။'
+              : parsed.error;
+          }
+        } catch {
+          // plain message
+        }
+        setAuthError(msg);
         setSession(null);
       } finally {
         setAuthReady(true);

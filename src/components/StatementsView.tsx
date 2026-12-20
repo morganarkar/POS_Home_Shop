@@ -160,34 +160,48 @@ export function StatementsView({
     setExportError('');
     setExporting(true);
     try {
-      // In Live mode, refresh Firebase ID token and verify owner identity on server
+      // In Live mode, prefer server-verified owner CSV export when Express API is reachable.
+      // Shared/static hosts (e.g. ais-pre-*) have no /api backend and return 404/HTML.
       if (session.mode === 'live') {
         const freshToken = auth?.currentUser ? await auth.currentUser.getIdToken() : session.idToken;
         if (!freshToken) {
           throw new Error('ဝင်ရောက်ခွင့် သက်တမ်းကုန်နေပါသည်။ ပြန်လည်ဝင်ရောက်ပါ။');
         }
-        const resp = await fetch('/api/reports/export-csv', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${freshToken}`,
-          },
-          body: JSON.stringify({
-            monthKey,
-            shopName: settings.shopName,
-            debtOnly,
-            customers,
-            events: ledgerEvents,
-            invoices,
-            payments,
-          }),
-        });
-        if (!resp.ok) {
-          const data = (await resp.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error || 'CSV ထုတ်ယူခွင့် မရှိပါ။');
+        let csv: string | null = null;
+        let serverRejection: string | null = null;
+        try {
+          const resp = await fetch('/api/reports/export-csv', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${freshToken}`,
+            },
+            body: JSON.stringify({
+              monthKey,
+              shopName: settings.shopName,
+              debtOnly,
+              customers,
+              events: ledgerEvents,
+              invoices,
+              payments,
+            }),
+          });
+          const contentType = resp.headers.get('content-type') || '';
+          const isJson = contentType.includes('application/json');
+          if (resp.ok && contentType.includes('text/csv')) {
+            csv = await resp.text();
+          } else if (!resp.ok && isJson && (resp.status === 401 || resp.status === 403 || resp.status === 400)) {
+            const data = (await resp.json().catch(() => ({}))) as { error?: string };
+            serverRejection = data.error || 'CSV ထုတ်ယူခွင့် မရှိပါ။';
+          }
+        } catch {
+          // Static host fallback below
         }
-        const csv = await resp.text();
-        downloadCsvFile(`saing-sayin-${monthKey}${debtOnly ? '-debt' : ''}.csv`, csv);
+        if (serverRejection) {
+          throw new Error(serverRejection);
+        }
+        const output = csv ?? generateMonthlySummaryCsv(allSummary, settings.shopName, debtOnly);
+        downloadCsvFile(`saing-sayin-${monthKey}${debtOnly ? '-debt' : ''}.csv`, output);
       } else {
         const csv = generateMonthlySummaryCsv(allSummary, settings.shopName, debtOnly);
         downloadCsvFile(`saing-sayin-demo-${monthKey}${debtOnly ? '-debt' : ''}.csv`, csv);

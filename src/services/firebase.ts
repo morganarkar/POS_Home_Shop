@@ -27,6 +27,10 @@ export const hasValidFirebaseConfig = Boolean(
 export const firebaseProjectId = config.projectId ?? '';
 export const firestoreDatabaseId = config.firestoreDatabaseId ?? '';
 export const DEFAULT_STORE_ID = 'main-store';
+// Must match firestore.rules isBootstrappedOwner() and server.ts CONFIGURED_OWNER_EMAIL.
+// Used only to route UI initialization when static hosting has no /api/auth/me endpoint;
+// Cloud Firestore Security Rules remain the authoritative enforcement layer.
+export const BOOTSTRAPPED_OWNER_EMAIL = 'rkargyi.rk57@gmail.com';
 
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
