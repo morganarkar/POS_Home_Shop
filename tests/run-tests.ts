@@ -11,6 +11,7 @@ import {
 } from '../src/domain/dates.ts';
 import {
   computeCustomerStatement,
+  computeCustomerTotalCreditStatement,
   computeMonthlyAllCustomersSummary,
   generateMonthlySummaryCsv,
 } from '../src/domain/ledger.ts';
@@ -696,6 +697,152 @@ async function runAll() {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  await test('PDF Statement: Total customer credit recalculates accurately after partial, full repayment & reversal', () => {
+    const snap = createEmptySnapshot('main-store');
+    snap.products.push({
+      id: 'oil',
+      sku: 'OIL-01',
+      barcode: '',
+      nameMm: 'စားသုံးဆီ',
+      categoryId: 'cat-1',
+      unit: 'ပိဿာ',
+      allowFractional: true,
+      priceKyat: 10000,
+      stockMilli: 10000,
+      lowStockMilli: 1000,
+      archived: false,
+      searchText: 'oil-01 စားသုံးဆီ',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    });
+    const cust = applyCreateCustomer(snap, {
+      name: 'ဦးဘ',
+      phone: '09999',
+      address: 'အင်းစိန်',
+      notes: '',
+      actorEmail: 'owner@example.com',
+    });
+
+    applyOpeningBalance(snap, {
+      idempotencyKey: 'pdf-open',
+      customerId: cust.id,
+      amountKyat: 50000,
+      effectiveDateKey: '2026-11-30',
+      note: 'စာအုပ်ဟောင်း',
+      actorUid: 'owner',
+      actorName: 'Owner',
+    });
+
+    const saleRes = applySale(snap, {
+      idempotencyKey: 'pdf-sale-1',
+      customerId: cust.id,
+      paymentMode: 'partial',
+      paymentMethod: 'cash',
+      paidAtCheckoutKyat: 10000,
+      cashTenderedKyat: 10000,
+      lines: [{ productId: 'oil', qtyMilli: 3000 }], // 30,000 - 10,000 = 20,000 debt
+      note: '',
+      actorUid: 'owner',
+      actorName: 'Owner',
+      effectiveAtMs: parseYangonStartOfDayMs('2026-12-05'),
+    });
+
+    const buildInvMap = () => new Map(snap.invoices.map((i) => [i.id, i]));
+    const s1 = computeCustomerTotalCreditStatement(
+      cust,
+      snap.ledgerEvents,
+      buildInvMap(),
+      parseYangonStartOfDayMs('2026-12-05')
+    );
+    assert.equal(s1.openingBalanceTotalKyat, 50000);
+    assert.equal(s1.newDebtTotalKyat, 20000);
+    assert.equal(s1.totalCreditKyat, 70000);
+    assert.equal(s1.repaymentsTotalKyat, 0);
+    assert.equal(s1.currentBalanceKyat, 70000);
+
+    // Partial repayment of 25,000
+    const p1 = applyRepayment(snap, {
+      idempotencyKey: 'pdf-pay-1',
+      customerId: cust.id,
+      amountKyat: 25000,
+      method: 'kbzpay',
+      reference: 'KBZ-1',
+      note: 'တစ်စိတ်တစ်ပိုင်း',
+      actorUid: 'owner',
+      actorName: 'Owner',
+      effectiveAtMs: parseYangonStartOfDayMs('2026-12-10'),
+    });
+    const s2 = computeCustomerTotalCreditStatement(
+      cust,
+      snap.ledgerEvents,
+      buildInvMap(),
+      parseYangonStartOfDayMs('2026-12-10')
+    );
+    assert.equal(s2.repaymentsTotalKyat, 25000);
+    assert.equal(s2.currentBalanceKyat, 45000);
+    assert.equal(s2.rows[s2.rows.length - 1].runningBalanceKyat, 45000);
+
+    // Reverse repayment p1 -> balance goes back to 70,000
+    applyReversal(snap, {
+      idempotencyKey: 'pdf-rev-p1',
+      targetType: 'payment',
+      targetId: p1.payment.id,
+      reason: 'မှားယွင်းထည့်သွင်း',
+      actorUid: 'owner',
+      actorName: 'Owner',
+      effectiveAtMs: parseYangonStartOfDayMs('2026-12-11'),
+    });
+    const s3 = computeCustomerTotalCreditStatement(
+      cust,
+      snap.ledgerEvents,
+      buildInvMap(),
+      parseYangonStartOfDayMs('2026-12-11')
+    );
+    assert.equal(s3.correctionsTotalKyat, 25000);
+    assert.equal(s3.currentBalanceKyat, 70000);
+    assert.equal(s3.rows[s3.rows.length - 1].runningBalanceKyat, 70000);
+
+    // Reverse sale -> balance becomes 50,000
+    applyReversal(snap, {
+      idempotencyKey: 'pdf-rev-s1',
+      targetType: 'invoice',
+      targetId: saleRes.invoice.id,
+      reason: 'ဘောက်ချာပယ်ဖျက်',
+      actorUid: 'owner',
+      actorName: 'Owner',
+      effectiveAtMs: parseYangonStartOfDayMs('2026-12-12'),
+    });
+    const s4 = computeCustomerTotalCreditStatement(
+      cust,
+      snap.ledgerEvents,
+      buildInvMap(),
+      parseYangonStartOfDayMs('2026-12-12')
+    );
+    assert.equal(s4.correctionsTotalKyat, 5000);
+    assert.equal(s4.currentBalanceKyat, 50000);
+
+    // Full remaining repayment -> 0 kyat settled!
+    applyRepayment(snap, {
+      idempotencyKey: 'pdf-pay-final',
+      customerId: cust.id,
+      amountKyat: 50000,
+      method: 'cash',
+      reference: '',
+      note: 'အကျေဆပ်',
+      actorUid: 'owner',
+      actorName: 'Owner',
+      effectiveAtMs: parseYangonStartOfDayMs('2026-12-15'),
+    });
+    const s5 = computeCustomerTotalCreditStatement(
+      cust,
+      snap.ledgerEvents,
+      buildInvMap(),
+      parseYangonStartOfDayMs('2026-12-15')
+    );
+    assert.equal(s5.currentBalanceKyat, 0);
+    assert.equal(s5.rows[s5.rows.length - 1].runningBalanceKyat, 0);
   });
 
   console.log(`\nALL ${passed} TESTS PASSED`);

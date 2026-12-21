@@ -1,6 +1,7 @@
 import { getYangonDateKey, getYangonMonthKey, getYangonMonthRange } from './dates';
 import {
   Customer,
+  CustomerCreditSummaryStatement,
   CustomerMonthRow,
   Invoice,
   LEDGER_TYPE_LABELS,
@@ -123,6 +124,83 @@ export function computeCustomerStatement(
     totalCashReceivedKyat: paidAtCheckoutTotalKyat + repaymentsTotalKyat,
     closingDebtKyat,
     liveDebtKyat,
+    rows,
+  };
+}
+
+/**
+ * Computes a customer's complete lifetime credit summary statement purely from append-only ledger events.
+ * Automatically reflects every new credit sale, partial payment, full repayment, and owner reversal.
+ */
+export function computeCustomerTotalCreditStatement(
+  customer: Customer,
+  allCustomerEvents: ReadonlyArray<LedgerEvent>,
+  invoicesById: ReadonlyMap<string, Invoice>,
+  nowMs: number = Date.now()
+): CustomerCreditSummaryStatement {
+  const sorted = sortLedgerEvents(
+    allCustomerEvents.filter((ev) => ev.customerId === customer.id)
+  );
+
+  const reversedSourceIds = new Set<string>();
+  for (const ev of sorted) {
+    if (ev.reversedSourceId) {
+      reversedSourceIds.add(ev.reversedSourceId);
+    }
+  }
+
+  let openingBalanceTotalKyat = 0;
+  let salesTotalKyat = 0;
+  let paidAtCheckoutTotalKyat = 0;
+  let newDebtTotalKyat = 0;
+  let repaymentsTotalKyat = 0;
+  let correctionsTotalKyat = 0;
+  let running = 0;
+  const rows: StatementRow[] = [];
+
+  for (const ev of sorted) {
+    running += ev.debtDeltaKyat;
+
+    if (ev.type === 'opening_balance') {
+      openingBalanceTotalKyat += ev.debtDeltaKyat;
+    } else {
+      salesTotalKyat += ev.saleTotalKyat;
+      paidAtCheckoutTotalKyat += ev.paidAtCheckoutKyat;
+      newDebtTotalKyat += ev.newDebtKyat;
+      repaymentsTotalKyat += ev.repaymentKyat;
+      correctionsTotalKyat += ev.correctionKyat;
+    }
+
+    const invoice =
+      ev.type === 'sale_credit' || ev.type === 'reversal_sale'
+        ? invoicesById.get(
+            ev.type === 'reversal_sale' && ev.reversedSourceId ? ev.reversedSourceId : ev.sourceId
+          )
+        : undefined;
+
+    rows.push({
+      event: ev,
+      runningBalanceKyat: running,
+      invoiceLines: invoice ? invoice.lines : [],
+      isReversedOriginal: reversedSourceIds.has(ev.sourceId) && !ev.reversedSourceId,
+    });
+  }
+
+  const totalCreditKyat = openingBalanceTotalKyat + newDebtTotalKyat;
+  const currentBalanceKyat = totalCreditKyat - repaymentsTotalKyat + correctionsTotalKyat;
+
+  return {
+    customer,
+    asOfMs: nowMs,
+    asOfDateKey: getYangonDateKey(nowMs),
+    openingBalanceTotalKyat,
+    salesTotalKyat,
+    paidAtCheckoutTotalKyat,
+    newDebtTotalKyat,
+    totalCreditKyat,
+    repaymentsTotalKyat,
+    correctionsTotalKyat,
+    currentBalanceKyat,
     rows,
   };
 }

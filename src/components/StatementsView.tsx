@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Printer,
   Download,
+  FileDown,
   Search,
 } from 'lucide-react';
 import {
@@ -44,6 +45,7 @@ interface StatementsViewProps {
   selectedCustomerId: string | null;
   onSelectCustomerId: (id: string) => void;
   onPrintA4Statement: (statement: MonthlyCustomerStatement) => void;
+  onExportCreditPdf: (customer: Customer) => void;
   onReprintInvoice: (invoice: Invoice) => void;
   onReprintPayment: (payment: Payment) => void;
 }
@@ -70,6 +72,7 @@ export function StatementsView({
   selectedCustomerId,
   onSelectCustomerId,
   onPrintA4Statement,
+  onExportCreditPdf,
   onReprintInvoice,
   onReprintPayment,
 }: StatementsViewProps) {
@@ -304,6 +307,14 @@ export function StatementsView({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  onClick={() => onExportCreditPdf(statement.customer)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-teal-700 rounded-lg text-xs font-medium text-teal-800 hover:bg-teal-50 whitespace-nowrap"
+                >
+                  <FileDown className="w-4 h-4" />
+                  စုစုပေါင်း အကြွေး PDF
+                </button>
+                <button
+                  type="button"
                   onClick={() =>
                     downloadCsvFile(
                       `statement-${statement.customer.code}-${statement.monthKey}.csv`,
@@ -321,7 +332,7 @@ export function StatementsView({
                   className="inline-flex items-center gap-1.5 px-4 py-2 bg-teal-700 text-white rounded-lg text-xs font-semibold hover:bg-teal-800 whitespace-nowrap"
                 >
                   <Printer className="w-4 h-4" />
-                  A4 ပရင့်ထုတ် / PDF သိမ်းမည်
+                  A4 လချုပ် PDF
                 </button>
               </div>
             )}

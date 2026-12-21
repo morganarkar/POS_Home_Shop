@@ -12,11 +12,18 @@ export type PrintableReceipt =
   | { kind: 'invoice'; data: Invoice; isReprint?: boolean }
   | { kind: 'payment'; data: Payment; isReprint?: boolean };
 
-export function triggerBrowserPrint(mode: 'receipt' | 'a4'): void {
+export function triggerBrowserPrint(mode: 'receipt' | 'a4', pdfTitle?: string): void {
+  const previousTitle = document.title;
+  if (pdfTitle) {
+    document.title = pdfTitle;
+  }
   document.body.classList.remove('print-mode-receipt', 'print-mode-a4');
   document.body.classList.add(mode === 'receipt' ? 'print-mode-receipt' : 'print-mode-a4');
   const cleanup = () => {
     document.body.classList.remove('print-mode-receipt', 'print-mode-a4');
+    if (pdfTitle) {
+      document.title = previousTitle;
+    }
     window.removeEventListener('afterprint', cleanup);
   };
   window.addEventListener('afterprint', cleanup);

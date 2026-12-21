@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Search, UserPlus, Banknote, FileText, Printer, RotateCcw, Edit2, Archive } from 'lucide-react';
+import { Search, UserPlus, Banknote, FileText, FileDown, Printer, RotateCcw, Edit2, Archive } from 'lucide-react';
 import { formatDDMMYYYY, formatYangonDateTime } from '../domain/dates';
 import { sortLedgerEvents } from '../domain/ledger';
 import { formatKyat } from '../domain/money';
@@ -25,6 +25,7 @@ interface CustomersViewProps {
   onCollectRepayment: (customer: Customer) => void;
   onEnterOpeningBalance: (customer: Customer) => void;
   onViewStatement: (customer: Customer) => void;
+  onExportCreditPdf: (customer: Customer) => void;
   onStartSaleForCustomer: (customer: Customer) => void;
   onReprintInvoice: (invoice: Invoice) => void;
   onReprintPayment: (payment: Payment) => void;
@@ -43,6 +44,7 @@ export function CustomersView({
   onCollectRepayment,
   onEnterOpeningBalance,
   onViewStatement,
+  onExportCreditPdf,
   onStartSaleForCustomer,
   onReprintInvoice,
   onReprintPayment,
@@ -268,6 +270,14 @@ export function CustomersView({
                     အကြွေးရောင်းမည်
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => onExportCreditPdf(selectedCustomer)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-white border border-teal-700 text-teal-800 rounded-lg text-sm font-medium hover:bg-teal-50 whitespace-nowrap"
+                >
+                  <FileDown className="w-4 h-4" />
+                  အကြွေးစာရင်း PDF
+                </button>
                 <button
                   type="button"
                   onClick={() => onViewStatement(selectedCustomer)}

@@ -268,6 +268,21 @@ export interface MonthlyCustomerStatement {
   rows: StatementRow[];
 }
 
+export interface CustomerCreditSummaryStatement {
+  customer: Customer;
+  asOfMs: number;
+  asOfDateKey: string;
+  openingBalanceTotalKyat: number;
+  salesTotalKyat: number;
+  paidAtCheckoutTotalKyat: number;
+  newDebtTotalKyat: number;
+  totalCreditKyat: number; // openingBalanceTotalKyat + newDebtTotalKyat
+  repaymentsTotalKyat: number;
+  correctionsTotalKyat: number; // signed
+  currentBalanceKyat: number; // exact live remaining balance from ledger
+  rows: StatementRow[];
+}
+
 export interface CustomerMonthRow {
   customer: Customer;
   openingDebtKyat: number;

@@ -1,6 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { Menu, Printer, WifiOff, CheckCircle2, RotateCcw, Copy, Check } from 'lucide-react';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  User,
+} from 'firebase/auth';
+import {
+  Menu,
+  Printer,
+  WifiOff,
+  CheckCircle2,
+  RotateCcw,
+  Copy,
+  Check,
+  Eye,
+  EyeOff,
+  MailCheck,
+  FileDown,
+} from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   CustomerFormModal,
@@ -24,6 +46,8 @@ import {
   triggerBrowserPrint,
 } from './components/ReceiptPrintView';
 import { StatementPrintContent } from './components/StatementPrintView';
+import { CustomerCreditPdfContent } from './components/CustomerCreditPdfView';
+import { computeCustomerTotalCreditStatement } from './domain/ledger';
 import { StoreSnapshot } from './domain/storeEngine';
 import {
   AuthSession,
@@ -83,9 +107,39 @@ function getAuthErrorInfo(err: unknown): { message: string; unauthorizedDomain?:
       message: 'အင်တာနက်ချိတ်ဆက်မှု မအောင်မြင်ပါ။ လိုင်းစစ်ဆေးပြီး ပြန်စမ်းပါ။',
     };
   }
+  if (code === 'auth/email-already-in-use') {
+    return {
+      message: 'ဤအီးမေးလ်ဖြင့် အကောင့်ဖွင့်ပြီးသား ဖြစ်ပါသည်။ ဝင်ရောက်မည် (Sign In) ကို ရွေးပါ။',
+    };
+  }
+  if (code === 'auth/invalid-email') {
+    return {
+      message: 'အီးမေးလ် ပုံစံ မမှန်ကန်ပါ။ မှန်ကန်သော အီးမေးလ် ရိုက်ထည့်ပါ။',
+    };
+  }
+  if (code === 'auth/weak-password') {
+    return {
+      message: 'စကားဝှက်သည် အနည်းဆုံး ၆ လုံး ရှိရပါမည်။',
+    };
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return {
+      message: 'အီးမေးလ် သို့မဟုတ် စကားဝှက် မမှန်ကန်ပါ။ ပြန်လည်စစ်ဆေးပါ။',
+    };
+  }
+  if (code === 'auth/user-disabled') {
+    return {
+      message: 'ဤအကောင့်ကို ပိတ်ထားပါသည်။ ဆိုင်ပိုင်ရှင်ထံ ဆက်သွယ်ပါ။',
+    };
+  }
   if (code === 'auth/operation-not-allowed') {
     return {
-      message: 'Firebase တွင် Google Sign-in စနစ်ကို ဖွင့်မထားသေးပါ။ ဆိုင်ပိုင်ရှင်မှ စစ်ဆေးပေးပါ။',
+      message:
+        'Firebase Console တွင် ဤဝင်ရောက်နည်း (Email/Password သို့မဟုတ် Google) ကို ဖွင့်မထားသေးပါ။ ဆိုင်ပိုင်ရှင်မှ Authentication → Sign-in method တွင် ဖွင့်ပေးပါ။',
     };
   }
   if (code === 'auth/too-many-requests') {
@@ -99,14 +153,22 @@ function getAuthErrorInfo(err: unknown): { message: string; unauthorizedDomain?:
     };
   }
   return {
-    message: rawMessage || 'Google ဖြင့် ဝင်ရောက်၍ မရပါ။',
+    message: rawMessage || 'အကောင့်ဖြင့် ဝင်ရောက်၍ မရပါ။',
   };
 }
 
 function MainApp() {
   const [authReady, setAuthReady] = useState(!hasValidFirebaseConfig);
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [unverifiedUser, setUnverifiedUser] = useState<User | null>(null);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [displayNameInput, setDisplayNameInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authInfo, setAuthInfo] = useState('');
   const [unauthorizedDomain, setUnauthorizedDomain] = useState('');
   const [domainCopied, setDomainCopied] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -144,6 +206,7 @@ function MainApp() {
   // Printable state
   const [receiptPreview, setReceiptPreview] = useState<PrintableReceipt | null>(null);
   const [printStatement, setPrintStatement] = useState<MonthlyCustomerStatement | null>(null);
+  const [creditPdfCustomerId, setCreditPdfCustomerId] = useState<string | null>(null);
 
   // Network offline detection
   const [offline, setOffline] = useState(() => !navigator.onLine);
@@ -207,6 +270,127 @@ function MainApp() {
     }
   }, [repository, refreshData]);
 
+  const activeCreditPdfStatement = useMemo(() => {
+    if (!creditPdfCustomerId || !snapshot) return null;
+    const customer = snapshot.customers.find((c) => c.id === creditPdfCustomerId);
+    if (!customer) return null;
+    const invMap = new Map<string, Invoice>();
+    for (const inv of snapshot.invoices) invMap.set(inv.id, inv);
+    return computeCustomerTotalCreditStatement(customer, snapshot.ledgerEvents, invMap, Date.now());
+  }, [creditPdfCustomerId, snapshot]);
+
+  const verifyAndEnterSession = useCallback(async (user: User, forceRefreshToken = false) => {
+    if (!auth) return;
+    setAuthError('');
+    try {
+      if (!user.email || !user.emailVerified) {
+        setUnverifiedUser(user);
+        setSession(null);
+        setAuthReady(true);
+        return;
+      }
+      setUnverifiedUser(null);
+
+      await testConnection().catch(() => false);
+      const idToken = await user.getIdToken(forceRefreshToken);
+
+      let me: {
+        uid: string;
+        email: string;
+        displayName: string;
+        isConfiguredOwner: boolean;
+      } | null = null;
+
+      // Prefer server-side RS256 ID token verification when the Express API is reachable.
+      // Shared/static hosts (such as ais-pre-* preview or Vercel static) return 404/HTML with no /api backend;
+      // in that case, fall back to Firebase Auth + Cloud Firestore Security Rules verification.
+      let serverRejection: string | null = null;
+      try {
+        const meResp = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        const contentType = meResp.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+
+        if (meResp.ok && isJson) {
+          me = (await meResp.json()) as {
+            uid: string;
+            email: string;
+            displayName: string;
+            isConfiguredOwner: boolean;
+          };
+        } else if (!meResp.ok && isJson && (meResp.status === 401 || meResp.status === 403)) {
+          const errData = (await meResp.json().catch(() => ({}))) as { error?: string };
+          serverRejection = errData.error || 'အကောင့်အတည်ပြုမရပါ။ ပြန်လည်ဝင်ရောက်ပါ။';
+        }
+      } catch {
+        // Network/404/static host: continue to Firestore rules-backed identity check
+      }
+      if (serverRejection) {
+        throw new Error(serverRejection);
+      }
+
+      if (!me) {
+        const normalizedEmail = user.email.trim().toLowerCase();
+        me = {
+          uid: user.uid,
+          email: normalizedEmail,
+          displayName: user.displayName?.trim() || normalizedEmail,
+          isConfiguredOwner: normalizedEmail === BOOTSTRAPPED_OWNER_EMAIL,
+        };
+      }
+
+      let resolvedRole: 'owner' | 'cashier' | null = me.isConfiguredOwner ? 'owner' : null;
+      if (!resolvedRole) {
+        const staffMatch = await lookupStaffRole(me.email);
+        if (staffMatch && staffMatch.active) {
+          resolvedRole = staffMatch.role;
+        }
+      }
+
+      if (!resolvedRole) {
+        setAuthError(
+          `${me.email} သည် ဤဆိုင်၏ ခွင့်ပြုထားသော ဝန်ထမ်းစာရင်းတွင် မပါဝင်ပါ။ ဆိုင်ပိုင်ရှင်ထံ ဆက်သွယ်၍ အီးမေးလ် ထည့်သွင်းခိုင်းပါ။`
+        );
+        await signOut(auth);
+        setSession(null);
+        setAuthReady(true);
+        return;
+      }
+
+      if (resolvedRole === 'owner') {
+        await ensureLiveStoreInitialized(me.email, true);
+      }
+
+      setSession({
+        uid: me.uid,
+        email: me.email,
+        displayName: me.displayName,
+        role: resolvedRole,
+        mode: 'live',
+        idToken,
+      });
+      setAuthInfo('');
+      setActiveTab('pos');
+    } catch (err) {
+      let msg = err instanceof Error ? err.message : 'ဝင်ရောက်ခွင့် စစ်ဆေးရာတွင် အမှားဖြစ်ပေါ်နေပါသည်။';
+      try {
+        const parsed = JSON.parse(msg) as { error?: string };
+        if (parsed?.error) {
+          msg = parsed.error.includes('Missing or insufficient permissions')
+            ? 'Firestore ခွင့်ပြုချက် မရှိသေးပါ။ ဆိုင်ပိုင်ရှင် အကောင့်ဖြင့် ဝင်ရောက်မှုနှင့် Security Rules ကို စစ်ဆေးပါ။'
+            : parsed.error;
+        }
+      } catch {
+        // plain message
+      }
+      setAuthError(msg);
+      setSession(null);
+    } finally {
+      setAuthReady(true);
+    }
+  }, []);
+
   // Listen to Firebase Auth state (only in live mode when configured)
   useEffect(() => {
     if (!hasValidFirebaseConfig || !auth) {
@@ -216,124 +400,20 @@ function MainApp() {
     const firebaseAuth = auth;
     const unsub = onAuthStateChanged(firebaseAuth, async (user) => {
       if (!user) {
+        setUnverifiedUser(null);
         setSession((prev) => (prev?.mode === 'demo' ? prev : null));
         setAuthReady(true);
         return;
       }
-      setAuthError('');
-      try {
-        if (!user.email || !user.emailVerified) {
-          setAuthError('အီးမေးလ် အတည်ပြုထားခြင်း မရှိသေးပါ။ အတည်ပြုပြီးသား Google အကောင့်ဖြင့် ဝင်ရောက်ပါ။');
-          await signOut(firebaseAuth);
-          setSession(null);
-          setAuthReady(true);
-          return;
-        }
-
-        await testConnection().catch(() => false);
-        const idToken = await user.getIdToken();
-
-        let me: {
-          uid: string;
-          email: string;
-          displayName: string;
-          isConfiguredOwner: boolean;
-        } | null = null;
-
-        // Prefer server-side RS256 ID token verification when the Express API is reachable.
-        // Shared/static hosts (such as ais-pre-* preview) may return 404/HTML with no /api backend;
-        // in that case, fall back to Firebase Auth + Cloud Firestore Security Rules verification.
-        let serverRejection: string | null = null;
-        try {
-          const meResp = await fetch('/api/auth/me', {
-            headers: { Authorization: `Bearer ${idToken}` },
-          });
-          const contentType = meResp.headers.get('content-type') || '';
-          const isJson = contentType.includes('application/json');
-
-          if (meResp.ok && isJson) {
-            me = (await meResp.json()) as {
-              uid: string;
-              email: string;
-              displayName: string;
-              isConfiguredOwner: boolean;
-            };
-          } else if (!meResp.ok && isJson && (meResp.status === 401 || meResp.status === 403)) {
-            const errData = (await meResp.json().catch(() => ({}))) as { error?: string };
-            serverRejection = errData.error || 'အကောင့်အတည်ပြုမရပါ။ ပြန်လည်ဝင်ရောက်ပါ။';
-          }
-        } catch {
-          // Network/404/static host: continue to Firestore rules-backed identity check
-        }
-        if (serverRejection) {
-          throw new Error(serverRejection);
-        }
-
-        if (!me) {
-          const normalizedEmail = user.email.trim().toLowerCase();
-          me = {
-            uid: user.uid,
-            email: normalizedEmail,
-            displayName: user.displayName?.trim() || normalizedEmail,
-            isConfiguredOwner: normalizedEmail === BOOTSTRAPPED_OWNER_EMAIL,
-          };
-        }
-
-        let resolvedRole: 'owner' | 'cashier' | null = me.isConfiguredOwner ? 'owner' : null;
-        if (!resolvedRole) {
-          const staffMatch = await lookupStaffRole(me.email);
-          if (staffMatch && staffMatch.active) {
-            resolvedRole = staffMatch.role;
-          }
-        }
-
-        if (!resolvedRole) {
-          setAuthError(
-            `${me.email} သည် ဤဆိုင်၏ ခွင့်ပြုထားသော ဝန်ထမ်းစာရင်းတွင် မပါဝင်ပါ။ ဆိုင်ပိုင်ရှင်ထံ ဆက်သွယ်၍ အီးမေးလ် ထည့်သွင်းခိုင်းပါ။`
-          );
-          await signOut(firebaseAuth);
-          setSession(null);
-          setAuthReady(true);
-          return;
-        }
-
-        if (resolvedRole === 'owner') {
-          await ensureLiveStoreInitialized(me.email, true);
-        }
-
-        setSession({
-          uid: me.uid,
-          email: me.email,
-          displayName: me.displayName,
-          role: resolvedRole,
-          mode: 'live',
-          idToken,
-        });
-        setActiveTab('pos');
-      } catch (err) {
-        let msg = err instanceof Error ? err.message : 'ဝင်ရောက်ခွင့် စစ်ဆေးရာတွင် အမှားဖြစ်ပေါ်နေပါသည်။';
-        try {
-          const parsed = JSON.parse(msg) as { error?: string };
-          if (parsed?.error) {
-            msg = parsed.error.includes('Missing or insufficient permissions')
-              ? 'Firestore ခွင့်ပြုချက် မရှိသေးပါ။ ဆိုင်ပိုင်ရှင် အကောင့်ဖြင့် ဝင်ရောက်မှုနှင့် Security Rules ကို စစ်ဆေးပါ။'
-              : parsed.error;
-          }
-        } catch {
-          // plain message
-        }
-        setAuthError(msg);
-        setSession(null);
-      } finally {
-        setAuthReady(true);
-      }
+      await verifyAndEnterSession(user);
     });
     return unsub;
-  }, []);
+  }, [verifyAndEnterSession]);
 
   const handleGoogleSignIn = async () => {
     if (!auth) return;
     setAuthError('');
+    setAuthInfo('');
     setUnauthorizedDomain('');
     setDomainCopied(false);
     setAuthBusy(true);
@@ -343,6 +423,110 @@ function MainApp() {
       const info = getAuthErrorInfo(err);
       setAuthError(info.message);
       setUnauthorizedDomain(info.unauthorizedDomain ?? '');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!auth) return;
+    const email = emailInput.trim();
+    const password = passwordInput;
+    setAuthError('');
+    setAuthInfo('');
+    setUnauthorizedDomain('');
+
+    if (!email) {
+      setAuthError('အီးမေးလ် ထည့်သွင်းပါ။');
+      return;
+    }
+    if (password.length < 6) {
+      setAuthError('စကားဝှက်သည် အနည်းဆုံး ၆ လုံး ရှိရပါမည်။');
+      return;
+    }
+    if (authMode === 'signup' && password !== confirmPasswordInput) {
+      setAuthError('စကားဝှက် နှစ်ခု တူညီခြင်း မရှိပါ။ ပြန်လည်စစ်ဆေးပါ။');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      if (authMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, email, password);
+        if (displayNameInput.trim()) {
+          await updateProfile(cred.user, { displayName: displayNameInput.trim() }).catch(() => undefined);
+        }
+        await sendEmailVerification(cred.user).catch(() => undefined);
+        setUnverifiedUser(cred.user);
+        setAuthInfo('အကောင့်ဖွင့်ပြီးပါပြီ။ သင့်အီးမေးလ်ထဲသို့ အတည်ပြုလင့်ခ် ပို့ပေးထားပါသည်။');
+        setPasswordInput('');
+        setConfirmPasswordInput('');
+      } else {
+        const cred = await signInWithEmailAndPassword(auth, email, password);
+        if (!cred.user.emailVerified) {
+          setUnverifiedUser(cred.user);
+          setAuthInfo('ဝင်ရောက်နိုင်ရန် အီးမေးလ်ကို အရင်အတည်ပြုပေးပါ။');
+        }
+      }
+    } catch (err) {
+      const info = getAuthErrorInfo(err);
+      setAuthError(info.message);
+      setUnauthorizedDomain(info.unauthorizedDomain ?? '');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    if (!auth) return;
+    const email = emailInput.trim();
+    setAuthError('');
+    setAuthInfo('');
+    if (!email) {
+      setAuthError('စကားဝှက် ပြန်လည်သတ်မှတ်ရန် အီးမေးလ်ကို အရင်ရိုက်ထည့်ပါ။');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      setAuthInfo(`${email} သို့ စကားဝှက်ပြန်လည်သတ်မှတ်သည့် လင့်ခ်ကို ပို့ပေးပြီးပါပြီ။`);
+    } catch (err) {
+      setAuthError(getAuthErrorInfo(err).message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!unverifiedUser) return;
+    setAuthError('');
+    setAuthInfo('');
+    setAuthBusy(true);
+    try {
+      await sendEmailVerification(unverifiedUser);
+      setAuthInfo('အတည်ပြုလင့်ခ်ကို အီးမေးလ်သို့ ပြန်လည်ပို့ပေးပြီးပါပြီ။ Inbox/Spam ကို စစ်ဆေးပါ။');
+    } catch (err) {
+      setAuthError(getAuthErrorInfo(err).message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleCheckEmailVerified = async () => {
+    if (!unverifiedUser) return;
+    setAuthError('');
+    setAuthInfo('');
+    setAuthBusy(true);
+    try {
+      await unverifiedUser.reload();
+      if (!unverifiedUser.emailVerified) {
+        setAuthError('အီးမေးလ်ကို အတည်ပြုမပြီးသေးပါ။ အီးမေးလ်ထဲမှ လင့်ခ်ကို နှိပ်ပြီးမှ ပြန်စစ်ဆေးပါ။');
+        return;
+      }
+      await verifyAndEnterSession(unverifiedUser, true);
+    } catch (err) {
+      setAuthError(getAuthErrorInfo(err).message);
     } finally {
       setAuthBusy(false);
     }
@@ -361,7 +545,9 @@ function MainApp() {
 
   const handleEnterDemo = () => {
     setAuthError('');
+    setAuthInfo('');
     setUnauthorizedDomain('');
+    setUnverifiedUser(null);
     setSession({
       uid: 'demo-owner',
       email: 'demo@saingsayin.local',
@@ -376,13 +562,15 @@ function MainApp() {
 
   const handleSignOut = async () => {
     setMenuOpen(false);
-    if (session?.mode === 'live' && auth) {
+    if ((session?.mode === 'live' || unverifiedUser) && auth) {
       await signOut(auth);
     }
+    setUnverifiedUser(null);
     setSession(null);
     setSnapshot(null);
     setCart([]);
     setPosCustomerId(null);
+    setCreditPdfCustomerId(null);
   };
 
   const handleResetDemo = async () => {
@@ -438,14 +626,22 @@ function MainApp() {
     });
     await refreshData(repository);
     setPrintStatement(null);
+    setCreditPdfCustomerId(null);
     setReceiptPreview({ kind: 'payment', data: result.payment, isReprint: result.duplicate });
     showToast(`အကြွေးဆပ်ငွေ ${result.payment.receiptNumber} လက်ခံပြီးပါပြီ။`);
   };
 
   const handlePrintA4 = (stmt: MonthlyCustomerStatement) => {
-    setPrintStatement(stmt);
+    setCreditPdfCustomerId(null);
     setReceiptPreview(null);
-    setTimeout(() => triggerBrowserPrint('a4'), 60);
+    setPrintStatement(stmt);
+    setTimeout(() => triggerBrowserPrint('a4', `${stmt.customer.code}-${stmt.monthKey}-statement`), 60);
+  };
+
+  const handleOpenCreditPdf = (customer: Customer) => {
+    setPrintStatement(null);
+    setReceiptPreview(null);
+    setCreditPdfCustomerId(customer.id);
   };
 
   // --- Loading Auth Gate ---
@@ -457,11 +653,71 @@ function MainApp() {
     );
   }
 
-  // --- Sign-In / Setup Gate ---
+  // --- Email Verification Gate (for newly created Email/Password accounts) ---
+  if (!session && unverifiedUser) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-full bg-teal-50 flex items-center justify-center shrink-0">
+              <MailCheck className="w-5 h-5 text-teal-700" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="text-lg font-bold text-slate-900">အီးမေးလ် အတည်ပြုရန် လိုအပ်ပါသည်</h1>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                <span className="font-mono font-medium text-slate-900">{unverifiedUser.email}</span>{' '}
+                ထဲသို့ အတည်ပြုလင့်ခ် ပို့ပေးထားပါသည်။ Inbox သို့မဟုတ် Spam တွင် ဝင်ရောက်နှိပ်ပြီးမှ အောက်ပါခလုတ်ကို နှိပ်ပါ။
+              </p>
+            </div>
+          </div>
+
+          {authInfo && (
+            <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-900 leading-relaxed">
+              {authInfo}
+            </div>
+          )}
+
+          {authError && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 leading-relaxed">
+              {authError}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={handleCheckEmailVerified}
+              className="w-full py-3 px-4 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800 transition-colors disabled:opacity-50"
+            >
+              {authBusy ? 'စစ်ဆေးနေပါသည်...' : 'အတည်ပြုပြီးပါပြီ (ပြန်စစ်ဆေးမည်)'}
+            </button>
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={handleResendVerification}
+              className="w-full py-2.5 px-4 bg-white border border-slate-300 text-slate-800 rounded-lg text-sm font-medium hover:bg-slate-50 disabled:opacity-50"
+            >
+              အတည်ပြုလင့်ခ် ပြန်ပို့မည်
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full py-2 px-4 text-xs text-slate-500 hover:text-slate-800"
+            >
+              အခြားအကောင့်ဖြင့် ဝင်ရောက်မည် (ထွက်မည်)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- Sign-In / Sign-Up Gate ---
   if (!session) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
           <div className="space-y-1.5">
             <h1 className="text-2xl font-bold text-slate-900">ဆိုင်စာရင်း</h1>
             <p className="text-sm text-slate-600">
@@ -473,8 +729,14 @@ function MainApp() {
             <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 space-y-2 leading-relaxed">
               <div className="font-semibold">Firebase ချိတ်ဆက်မှု မပြည့်စုံသေးပါ</div>
               <p>
-                အမှန်တကယ် ဒေတာသိမ်းဆည်းရန် <span className="font-mono">firebase-applet-config.json</span> ဖိုင်နှင့် Google Sign-in / Cloud Firestore စနစ်ကို ချိတ်ဆက်ပေးရပါမည်။ ချိတ်ဆက်မှုမပြီးမချင်း အရောင်းအမှန် သိမ်းဆည်းခြင်းကို ပိတ်ထားပါသည်။
+                အမှန်တကယ် ဒေတာသိမ်းဆည်းရန် <span className="font-mono">firebase-applet-config.json</span> ဖိုင်နှင့် Authentication / Cloud Firestore စနစ်ကို ချိတ်ဆက်ပေးရပါမည်။ ချိတ်ဆက်မှုမပြီးမချင်း အရောင်းအမှန် သိမ်းဆည်းခြင်းကို ပိတ်ထားပါသည်။
               </p>
+            </div>
+          )}
+
+          {authInfo && (
+            <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-900 leading-relaxed">
+              {authInfo}
             </div>
           )}
 
@@ -523,29 +785,167 @@ function MainApp() {
             </div>
           )}
 
-          <div className="space-y-3">
-            {hasValidFirebaseConfig && (
+          {hasValidFirebaseConfig && (
+            <div className="space-y-4">
+              {/* Sign In / Sign Up Mode Toggle */}
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin');
+                    setAuthError('');
+                    setAuthInfo('');
+                  }}
+                  className={`py-2 rounded-md transition-colors ${
+                    authMode === 'signin'
+                      ? 'bg-white text-slate-900 shadow-sm font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  ဝင်ရောက်မည်
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signup');
+                    setAuthError('');
+                    setAuthInfo('');
+                  }}
+                  className={`py-2 rounded-md transition-colors ${
+                    authMode === 'signup'
+                      ? 'bg-white text-slate-900 shadow-sm font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  အကောင့်အသစ်ဖွင့်မည်
+                </button>
+              </div>
+
+              <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
+                {authMode === 'signup' && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">အမည်</label>
+                    <input
+                      type="text"
+                      value={displayNameInput}
+                      onChange={(e) => setDisplayNameInput(e.target.value)}
+                      placeholder="ဥပမာ - ဦးမောင်မောင်"
+                      autoComplete="name"
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">အီးမေးလ်</label>
+                  <input
+                    type="email"
+                    required
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="name@example.com"
+                    autoComplete="email"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    စကားဝှက် (အနည်းဆုံး ၆ လုံး)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="••••••••"
+                      autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                      className="w-full pl-3 pr-10 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'စကားဝှက် ဖျောက်ရန်' : 'စကားဝှက် ကြည့်ရန်'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 p-1"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {authMode === 'signup' && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      စကားဝှက် ပြန်ရိုက်ပါ
+                    </label>
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      placeholder="••••••••"
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                )}
+
+                {authMode === 'signin' && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={handlePasswordReset}
+                      className="text-xs text-teal-700 hover:text-teal-900 hover:underline disabled:opacity-50"
+                    >
+                      စကားဝှက် မေ့နေပါသလား?
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full py-3 px-4 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800 transition-colors disabled:opacity-50"
+                >
+                  {authBusy
+                    ? 'ဆောင်ရွက်နေပါသည်...'
+                    : authMode === 'signup'
+                      ? 'အကောင့်အသစ်ဖွင့်မည်'
+                      : 'အီးမေးလ်ဖြင့် ဝင်ရောက်မည်'}
+                </button>
+              </form>
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-slate-200" />
+                <span className="shrink-0 mx-3 text-[11px] text-slate-400">သို့မဟုတ်</span>
+                <div className="flex-grow border-t border-slate-200" />
+              </div>
+
               <button
                 type="button"
                 disabled={authBusy}
                 onClick={handleGoogleSignIn}
-                className="w-full py-3 px-4 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800 transition-colors disabled:opacity-50"
+                className="w-full py-2.5 px-4 bg-white border border-slate-300 text-slate-800 rounded-lg text-sm font-medium hover:bg-slate-50 transition-colors disabled:opacity-50"
               >
-                {authBusy ? 'ဝင်ရောက်နေပါသည်...' : 'Google အကောင့်ဖြင့် ဝင်ရောက်မည်'}
+                Google အကောင့်ဖြင့် ဝင်ရောက်မည်
               </button>
-            )}
+            </div>
+          )}
 
-            <button
-              type="button"
-              onClick={handleEnterDemo}
-              className="w-full py-2.5 px-4 bg-white border border-slate-300 text-slate-800 rounded-lg text-sm font-medium hover:bg-slate-50 transition-colors"
-            >
-              စမ်းသပ်မုဒ်ဖြင့် စမ်းကြည့်ရန် (Demo Data)
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleEnterDemo}
+            className="w-full py-2.5 px-4 bg-slate-50 border border-slate-200 text-slate-700 rounded-lg text-xs font-medium hover:bg-slate-100 transition-colors"
+          >
+            စမ်းသပ်မုဒ်ဖြင့် စမ်းကြည့်ရန် (Demo Data)
+          </button>
 
           <p className="text-xs text-slate-500 leading-relaxed">
-            သတ်မှတ်ထားသော ဆိုင်ပိုင်ရှင်နှင့် ခွင့်ပြုပြီးသား အရောင်းဝန်ထမ်းများသာ အမှန်တကယ် စာရင်းထဲ ဝင်ရောက်နိုင်ပါသည်။ စမ်းသပ်မုဒ်သည် သီးခြားဒေတာဖြင့်သာ အလုပ်လုပ်ပါသည်။
+            သတ်မှတ်ထားသော ဆိုင်ပိုင်ရှင်နှင့် ခွင့်ပြုပြီးသား အရောင်းဝန်ထမ်းများသာ အမှန်တကယ် စာရင်းထဲ ဝင်ရောက်နိုင်ပါသည်။ အကောင့်အသစ်ဖွင့်ပြီးပါက အီးမေးလ်ကို အတည်ပြုပေးရပါမည်။
           </p>
         </div>
       </div>
@@ -790,16 +1190,19 @@ function MainApp() {
                   setStatementCustomerId(c.id);
                   setActiveTab('statements');
                 }}
+                onExportCreditPdf={handleOpenCreditPdf}
                 onStartSaleForCustomer={(c) => {
                   setPosCustomerId(c.id);
                   setActiveTab('pos');
                 }}
                 onReprintInvoice={(inv: Invoice) => {
                   setPrintStatement(null);
+                  setCreditPdfCustomerId(null);
                   setReceiptPreview({ kind: 'invoice', data: inv, isReprint: true });
                 }}
                 onReprintPayment={(pay: Payment) => {
                   setPrintStatement(null);
+                  setCreditPdfCustomerId(null);
                   setReceiptPreview({ kind: 'payment', data: pay, isReprint: true });
                 }}
                 onReverse={(targetType, targetId, label) => setReversalTarget({ targetType, targetId, label })}
@@ -849,12 +1252,15 @@ function MainApp() {
                 selectedCustomerId={statementCustomerId}
                 onSelectCustomerId={setStatementCustomerId}
                 onPrintA4Statement={handlePrintA4}
+                onExportCreditPdf={handleOpenCreditPdf}
                 onReprintInvoice={(inv: Invoice) => {
                   setPrintStatement(null);
+                  setCreditPdfCustomerId(null);
                   setReceiptPreview({ kind: 'invoice', data: inv, isReprint: true });
                 }}
                 onReprintPayment={(pay: Payment) => {
                   setPrintStatement(null);
+                  setCreditPdfCustomerId(null);
                   setReceiptPreview({ kind: 'payment', data: pay, isReprint: true });
                 }}
               />
@@ -1009,6 +1415,46 @@ function MainApp() {
         </Modal>
       )}
 
+      {/* Customer Total Credit PDF Preview Modal */}
+      {activeCreditPdfStatement && (
+        <Modal
+          title={`ဖောက်သည် အကြွေးစာရင်း PDF · ${activeCreditPdfStatement.customer.code} ${activeCreditPdfStatement.customer.name}`}
+          onClose={() => setCreditPdfCustomerId(null)}
+          maxWidthClass="max-w-3xl"
+        >
+          <div className="space-y-4">
+            <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+              အောက်ပါ ခလုတ်ကို နှိပ်ပြီး ပရင့်ဝင်းဒိုးထဲတွင် <span className="font-semibold text-slate-900">Save as PDF</span> ရွေးချယ်၍ PDF ဖိုင်အဖြစ် သိမ်းဆည်းနိုင်ပါသည်။ အကြွေးဆပ်ပြီးတိုင်း လက်ကျန်ငွေသည် အလိုအလျောက် ပြောင်းလဲပါသည်။
+            </div>
+            <div className="p-4 border border-slate-200 rounded-lg bg-white max-h-[60vh] overflow-y-auto">
+              <CustomerCreditPdfContent settings={settings} statement={activeCreditPdfStatement} />
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCreditPdfCustomerId(null)}
+                className="px-4 py-2 border border-slate-300 rounded-lg text-sm text-slate-700 hover:bg-slate-50"
+              >
+                ပိတ်မည်
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrintStatement(null);
+                  setReceiptPreview(null);
+                  const pdfName = `${activeCreditPdfStatement.customer.code}-${activeCreditPdfStatement.customer.name}-အကြွေးစာရင်း`;
+                  setTimeout(() => triggerBrowserPrint('a4', pdfName), 50);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800"
+              >
+                <FileDown className="w-4 h-4" />
+                PDF သိမ်းမည် / ပရင့်ထုတ်မည်
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {/* Toast Feedback */}
       {toast && (
         <div className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs px-4 py-2.5 rounded-lg shadow-sm inline-flex items-center gap-2 no-print animate-settle max-w-[90vw]">
@@ -1019,7 +1465,9 @@ function MainApp() {
 
       {/* Dedicated Print-Only Mount */}
       <div className="print-only-container">
-        {printStatement ? (
+        {activeCreditPdfStatement ? (
+          <CustomerCreditPdfContent settings={settings} statement={activeCreditPdfStatement} />
+        ) : printStatement ? (
           <StatementPrintContent settings={settings} statement={printStatement} />
         ) : receiptPreview ? (
           <ReceiptContent settings={settings} receipt={receiptPreview} />
